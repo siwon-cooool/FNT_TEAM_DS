@@ -14,6 +14,15 @@ st.set_page_config(
 INSTALL_SHEET_ID = "12-GkUyvORMFkPenI5OdGQnUbVZKHGDsp4g6zgKqapEg"
 
 
+def set_index_from_one(df: pd.DataFrame) -> pd.DataFrame:
+  """데이터프레임의 인덱스를 1부터 시작하는 순번으로 정렬합니다."""
+  if df is None or df.empty:
+    return df
+  out = df.copy().reset_index(drop=True)
+  out.index = range(1, len(out) + 1)
+  return out
+
+
 @st.cache_data(ttl=60)
 def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   """공유문서(설치현황)에서 특정 시트 이름의 전체 데이터를 정확히 읽어오는 함수.
@@ -101,8 +110,7 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
       else:
         df = df[~df["건물명"].str.fullmatch(r"\d+")]
 
-  df = df.reset_index(drop=True)
-  return df
+  return set_index_from_one(df)
 
 
 # --- 3. 로컬 데이터베이스 연결 및 초기 테이블 생성 ---
@@ -200,11 +208,11 @@ def check_password():
 def render_top_row_filter(df: pd.DataFrame, key_prefix: str) -> pd.DataFrame:
   """목록 상단 1행에 [열 선택] + [값 선택] 드롭다운을 배치하여 필터링합니다."""
   if df.empty:
-    return df
+    return set_index_from_one(df)
 
   filterable_cols = [c for c in df.columns if c != "No."]
   if not filterable_cols:
-    return df
+    return set_index_from_one(df)
 
   col_sel, val_sel, count_box = st.columns([2, 3, 2])
   with col_sel:
@@ -243,6 +251,8 @@ def render_top_row_filter(df: pd.DataFrame, key_prefix: str) -> pd.DataFrame:
         filtered = filtered[
             filtered[target_col].astype(str).str.strip() == selected_val
         ]
+
+  filtered = set_index_from_one(filtered)
 
   with count_box:
     st.markdown(
@@ -312,21 +322,25 @@ if check_password():
     tab_a, tab_b = st.tabs(["📋 최근 AS 일지", "📦 최근 자재상태 변동"])
     with tab_a:
       if not df_logs.empty:
-        df_logs_view = df_logs.sort_values(by="log_id", ascending=False).head(
-            15
+        df_logs_view = set_index_from_one(
+            df_logs.sort_values(by="log_id", ascending=False).head(15)
         )
         df_logs_view = render_top_row_filter(df_logs_view, "dash_logs")
         st.dataframe(
-            df_logs_view, use_container_width=True, hide_index=True
+            df_logs_view, use_container_width=True, hide_index=False
         )
       else:
         st.info("등록된 AS 이력이 없습니다.")
 
     with tab_b:
       if not df_mat.empty:
-        df_mat_view = df_mat.sort_values(by="mat_id", ascending=False).head(15)
+        df_mat_view = set_index_from_one(
+            df_mat.sort_values(by="mat_id", ascending=False).head(15)
+        )
         df_mat_view = render_top_row_filter(df_mat_view, "dash_mat")
-        st.dataframe(df_mat_view, use_container_width=True, hide_index=True)
+        st.dataframe(
+            df_mat_view, use_container_width=True, hide_index=False
+        )
       else:
         st.info("등록된 자재 이력이 없습니다.")
 
@@ -459,14 +473,14 @@ if check_password():
                 FROM material_status
                 ORDER BY inbound_date DESC, mat_id DESC
             """
-      df_mat = pd.read_sql(query, conn).fillna("")
+      df_mat = set_index_from_one(pd.read_sql(query, conn).fillna(""))
       conn.close()
 
       df_mat_filtered = render_top_row_filter(df_mat, "mat_top_filter")
       st.data_editor(
           df_mat_filtered,
           use_container_width=True,
-          hide_index=True,
+          hide_index=False,
           num_rows="dynamic",
           key="mat_editor",
       )
@@ -513,7 +527,7 @@ if check_password():
             st.warning("⚠️ 건물명은 필수입니다.")
 
   # ==============================================================================
-  # [메뉴 4] 설치이력관리 (목록 상단 1행 필터 적용)
+  # [메뉴 4] 설치이력관리 (인덱스 항상 표시 및 1부터 시작)
   # ==============================================================================
   elif menu == "🏢 설치이력관리":
     st.header("🏢 설치이력관리 (설치현황 공유문서 실시간 연동)")
@@ -583,9 +597,10 @@ if check_password():
         local_rows.append(new_entry)
 
       if local_rows:
-        df_sheet = pd.concat(
-            [df_sheet, pd.DataFrame(local_rows)], ignore_index=True
-        ).fillna("")
+        df_sheet = set_index_from_one(
+            pd.concat([df_sheet, pd.DataFrame(local_rows)], ignore_index=True)
+            .fillna("")
+        )
 
     tab_list, tab_add = st.tabs(
         [f"📋 {selected_sheet} 목록 ({len(df_sheet)}건)", "➕ 신규 현장 추가"]
@@ -599,7 +614,7 @@ if check_password():
         st.data_editor(
             filtered_sheet_df,
             use_container_width=True,
-            hide_index=True,
+            hide_index=False,
             num_rows="dynamic",
             key=f"ed_{selected_sheet}",
         )
