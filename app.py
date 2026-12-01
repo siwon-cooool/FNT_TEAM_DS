@@ -23,14 +23,29 @@ def set_index_from_one(df: pd.DataFrame) -> pd.DataFrame:
   return out
 
 
+def drop_redundant_seq_columns(df: pd.DataFrame) -> pd.DataFrame:
+  """index 열 다음의 'No.' 또는 자동 생성된 '비고_1' 등 중복 순번/보조 열을 제거합니다."""
+  if df is None or df.empty:
+    return df
+  cols_to_drop = [
+      col
+      for col in df.columns
+      if str(col).strip() == "No."
+      or re.fullmatch(r"비고_\d+", str(col).strip())
+  ]
+  if cols_to_drop:
+    df = df.drop(columns=cols_to_drop)
+  return df
+
+
 @st.cache_data(ttl=60)
 def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   """공유문서(설치현황)에서 특정 시트 이름의 전체 데이터를 정확히 읽어오는 함수.
 
   - 헤더 행('No.' 또는 '건물명')을 정확히 찾아 열 구조를 유지합니다.
-  - '설치대수', '설치일'/'설치일자' 등 모든 열을 누락 없이 유지합니다.
-  - 실제 데이터 행('No.'가 숫자인 행 또는 유효한 건물명 행)만 정제하여 개소 수
-  오류를 방지합니다.
+  - '설치대수', '설치일'/'설치일자' 등 데이터 열을 유지하되, 중복 순번('No.') 및
+    '비고_1' 등 자동 생성 순번 열은 제거합니다.
+  - 실제 데이터 행만 정제하여 개소 수 오류를 방지합니다.
   """
   encoded_name = urllib.parse.quote(sheet_name)
   url = f"https://docs.google.com/spreadsheets/d/{INSTALL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet={encoded_name}"
@@ -64,7 +79,6 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
 
   raw_headers = [str(col).strip() for col in raw_df.iloc[header_idx]]
 
-  # 의미 있는 컬럼 인덱스만 선별
   data_rows = raw_df.iloc[header_idx + 1 :].copy()
   valid_col_indices = []
   final_headers = []
@@ -110,6 +124,7 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
       else:
         df = df[~df["건물명"].str.fullmatch(r"\d+")]
 
+  df = drop_redundant_seq_columns(df)
   return set_index_from_one(df)
 
 
@@ -207,10 +222,11 @@ def check_password():
 
 def render_top_row_filter(df: pd.DataFrame, key_prefix: str) -> pd.DataFrame:
   """목록 상단 1행에 [열 선택] + [값 선택] 드롭다운을 배치하여 필터링합니다."""
+  df = drop_redundant_seq_columns(df)
   if df.empty:
     return set_index_from_one(df)
 
-  filterable_cols = [c for c in df.columns if c != "No."]
+  filterable_cols = list(df.columns)
   if not filterable_cols:
     return set_index_from_one(df)
 
@@ -322,9 +338,12 @@ if check_password():
     tab_a, tab_b = st.tabs(["📋 최근 AS 일지", "📦 최근 자재상태 변동"])
     with tab_a:
       if not df_logs.empty:
-        df_logs_view = set_index_from_one(
-            df_logs.sort_values(by="log_id", ascending=False).head(15)
+        df_logs_view = df_logs.sort_values(by="log_id", ascending=False).head(
+            15
         )
+        if "log_id" in df_logs_view.columns:
+          df_logs_view = df_logs_view.drop(columns=["log_id"])
+        df_logs_view = set_index_from_one(df_logs_view)
         df_logs_view = render_top_row_filter(df_logs_view, "dash_logs")
         st.dataframe(
             df_logs_view, use_container_width=True, hide_index=False
@@ -334,9 +353,10 @@ if check_password():
 
     with tab_b:
       if not df_mat.empty:
-        df_mat_view = set_index_from_one(
-            df_mat.sort_values(by="mat_id", ascending=False).head(15)
-        )
+        df_mat_view = df_mat.sort_values(by="mat_id", ascending=False).head(15)
+        if "mat_id" in df_mat_view.columns:
+          df_mat_view = df_mat_view.drop(columns=["mat_id"])
+        df_mat_view = set_index_from_one(df_mat_view)
         df_mat_view = render_top_row_filter(df_mat_view, "dash_mat")
         st.dataframe(
             df_mat_view, use_container_width=True, hide_index=False
@@ -461,7 +481,6 @@ if check_password():
       conn = sqlite3.connect(DB_NAME)
       query = """
                 SELECT 
-                    mat_id AS "No.",
                     inbound_date AS "AS입고일",
                     building_name AS "건물명",
                     install_position AS "설치 위치",
@@ -473,7 +492,9 @@ if check_password():
                 FROM material_status
                 ORDER BY inbound_date DESC, mat_id DESC
             """
-      df_mat = set_index_from_one(pd.read_sql(query, conn).fillna(""))
+      df_mat = drop_redundant_seq_columns(
+          set_index_from_one(pd.read_sql(query, conn).fillna(""))
+      )
       conn.close()
 
       df_mat_filtered = render_top_row_filter(df_mat, "mat_top_filter")
@@ -527,7 +548,7 @@ if check_password():
             st.warning("⚠️ 건물명은 필수입니다.")
 
   # ==============================================================================
-  # [메뉴 4] 설치이력관리 (인덱스 항상 표시 및 1부터 시작)
+  # [메뉴 4] 설치이력관리 (중복 순번 및 비고_1 열 제거, index 1부터 자동 표시)
   # ==============================================================================
   elif menu == "🏢 설치이력관리":
     st.header("🏢 설치이력관리 (설치현황 공유문서 실시간 연동)")
@@ -558,7 +579,9 @@ if check_password():
         st.cache_data.clear()
         st.rerun()
 
-    df_sheet = load_google_sheet_by_name(selected_sheet)
+    df_sheet = drop_redundant_seq_columns(
+        load_google_sheet_by_name(selected_sheet)
+    )
 
     conn = sqlite3.connect(DB_NAME)
     df_local = pd.read_sql(
@@ -572,8 +595,6 @@ if check_password():
       local_rows = []
       for idx, lrow in df_local.iterrows():
         new_entry = {col: "" for col in df_sheet.columns}
-        if "No." in new_entry:
-          new_entry["No."] = f"추가{idx+1}"
         if "건물명" in new_entry:
           new_entry["건물명"] = str(lrow.get("building_name", "")).strip()
         if "지역1" in new_entry:
@@ -597,10 +618,15 @@ if check_password():
         local_rows.append(new_entry)
 
       if local_rows:
-        df_sheet = set_index_from_one(
-            pd.concat([df_sheet, pd.DataFrame(local_rows)], ignore_index=True)
-            .fillna("")
+        df_sheet = drop_redundant_seq_columns(
+            set_index_from_one(
+                pd.concat(
+                    [df_sheet, pd.DataFrame(local_rows)], ignore_index=True
+                ).fillna("")
+            )
         )
+
+    df_sheet = set_index_from_one(drop_redundant_seq_columns(df_sheet))
 
     tab_list, tab_add = st.tabs(
         [f"📋 {selected_sheet} 목록 ({len(df_sheet)}건)", "➕ 신규 현장 추가"]
