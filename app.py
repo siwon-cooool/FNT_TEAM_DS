@@ -1,4 +1,5 @@
 from datetime import datetime
+import re
 import sqlite3
 import urllib.parse
 import pandas as pd
@@ -10,7 +11,6 @@ st.set_page_config(
 )
 
 # --- 2. 공유문서 연동 설정 ---
-# 기준 공유문서: 설치현황
 INSTALL_SHEET_ID = "12-GkUyvORMFkPenI5OdGQnUbVZKHGDsp4g6zgKqapEg"
 
 
@@ -18,49 +18,95 @@ INSTALL_SHEET_ID = "12-GkUyvORMFkPenI5OdGQnUbVZKHGDsp4g6zgKqapEg"
 def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   """공유문서(설치현황)에서 특정 시트 이름의 전체 데이터를 정확히 읽어오는 함수.
 
-  상단 요약행(프로그램 현황 등)을 자동으로 건너뛰고 실제 헤더('No.' 또는
-  '건물명')부터 파싱합니다.
+  - 헤더 행('No.' 또는 '건물명')을 정확히 찾아 열 구조를 유지합니다.
+  - '설치대수', '설치일'/'설치일자' 등 모든 열을 누락 없이 유지합니다.
+  - 실제 데이터 행('No.'가 숫자인 행 또는 유효한 건물명 행)만 정제하여 개소 수
+  오류를 방지합니다.
   """
   encoded_name = urllib.parse.quote(sheet_name)
   url = f"https://docs.google.com/spreadsheets/d/{INSTALL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet={encoded_name}"
 
   try:
-    raw_df = pd.read_csv(url, header=None, dtype=str)
+    raw_df = pd.read_csv(url, header=None, dtype=str, keep_default_na=False)
   except Exception as e:
     st.error(f"시트 데이터를 불러오는 중 오류가 발생했습니다 ({sheet_name}): {e}")
     return pd.DataFrame()
 
-  # 실제 테이블 헤더 행 찾기 ('No.' 또는 '건물명'이 포함된 행 탐색)
+  if raw_df.empty:
+    return pd.DataFrame()
+
+  # 실제 테이블 헤더 행 찾기 ('No.'와 '건물명'이 함께 있거나 '건물명'이 포함된 행)
   header_idx = None
   for idx, row in raw_df.iterrows():
-    row_vals = [str(v).strip() for v in row.values if pd.notna(v)]
-    if "건물명" in row_vals or "No." in row_vals:
+    row_vals = [str(v).strip() for v in row.values]
+    if "건물명" in row_vals and ("No." in row_vals or "지역1" in row_vals):
       header_idx = idx
       break
 
   if header_idx is None:
+    for idx, row in raw_df.iterrows():
+      row_vals = [str(v).strip() for v in row.values]
+      if "건물명" in row_vals or "No." in row_vals:
+        header_idx = idx
+        break
+
+  if header_idx is None:
     return pd.DataFrame()
 
-  # 헤더 설정 및 데이터 추출
-  headers = [
-      str(col).strip() if pd.notna(col) else f"Unnamed_{i}"
-      for i, col in enumerate(raw_df.iloc[header_idx])
-  ]
-  df = raw_df.iloc[header_idx + 1 :].copy()
-  df.columns = headers
+  raw_headers = [str(col).strip() for col in raw_df.iloc[header_idx]]
 
-  # 완전히 비어있는 열(Unnamed) 제거
-  df = df.loc[:, ~df.columns.str.startswith("Unnamed_")]
+  # 의미 있는 컬럼 인덱스만 선별 (헤더명이 있거나, 헤더가 비어있더라도 본문에 값이 있는 열)
+  data_rows = raw_df.iloc[header_idx + 1 :].copy()
+  valid_col_indices = []
+  final_headers = []
 
-  # '건물명'이 비어있거나 합계 행(숫자만 있는 하단 요약행 등) 제거
+  seen_headers = {}
+  for col_idx, h_name in enumerate(raw_headers):
+    col_values = [str(v).strip() for v in data_rows.iloc[:, col_idx]]
+    has_any_data = any(v != "" for v in col_values)
+
+    if h_name != "":
+      clean_name = h_name
+      if clean_name in seen_headers:
+        seen_headers[clean_name] += 1
+        clean_name = f"{clean_name}_{seen_headers[clean_name]}"
+      else:
+        seen_headers[clean_name] = 0
+      valid_col_indices.append(col_idx)
+      final_headers.append(clean_name)
+    elif has_any_data:
+      # 헤더가 비어있지만 데이터가 존재하는 열 (예: 완료 여부 열 등)
+      col_label = f"비고_{len(final_headers) + 1}"
+      valid_col_indices.append(col_idx)
+      final_headers.append(col_label)
+
+  if not valid_col_indices:
+    return pd.DataFrame()
+
+  df = data_rows.iloc[:, valid_col_indices].copy()
+  df.columns = final_headers
+
+  # 각 셀 앞뒤 공백 정리
+  for col in df.columns:
+    df[col] = df[col].astype(str).str.strip()
+
+  # '건물명' 기준 정제: 빈 행, 합계/총계 행 제거
   if "건물명" in df.columns:
-    df = df[df["건물명"].notna()]
-    df = df[df["건물명"].str.strip() != ""]
-    # 하단 총계 숫자만 적힌 행 필터링 (No.가 비어있고 건물명이 순수 숫자인 경우)
-    if "No." in df.columns:
-      df = df[~(df["No."].isna() & df["건물명"].str.strip().str.isdigit())]
+    df = df[df["건물명"] != ""]
+    df = df[~df["건물명"].isin(["합계", "총계", "소계"])]
 
-  df = df.fillna("").reset_index(drop=True)
+    # 'No.' 열이 있는 경우 실제 번호가 부여된 데이터 행만 추출 (하단 요약 숫자행 제외)
+    if "No." in df.columns:
+      # No.가 순수 숫자(또는 숫자+점/공백)인 행만 필터링
+      is_valid_no = df["No."].apply(
+          lambda x: bool(re.fullmatch(r"\d+", str(x).strip()))
+      )
+      if is_valid_no.any():
+        df = df[is_valid_no]
+      else:
+        df = df[~df["건물명"].str.fullmatch(r"\d+")]
+
+  df = df.reset_index(drop=True)
   return df
 
 
@@ -101,7 +147,7 @@ def init_db():
         )
     """)
 
-  # 3) 설치이력관리 추가/수정 로컬 보완 테이블
+  # 3) 설치이력관리 추가 로컬 보완 테이블
   cursor.execute("""
         CREATE TABLE IF NOT EXISTS installation_local_additions (
             add_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -186,7 +232,6 @@ if check_password():
     df_mat = pd.read_sql("SELECT * FROM material_status", conn)
     conn.close()
 
-    # 주요 시트 실시간 카운트 집계
     df_office = load_google_sheet_by_name("오피스보드설치현황")
     df_build = load_google_sheet_by_name("구축설치현황")
     df_procure = load_google_sheet_by_name("조달설치")
@@ -441,7 +486,7 @@ if check_password():
             st.warning("⚠️ 건물명은 필수입니다.")
 
   # ==============================================================================
-  # [메뉴 4] 설치이력관리 (공유문서 '설치현황' 각 시트 전체 데이터 직접 연동)
+  # [메뉴 4] 설치이력관리 (공유문서 시트 전체 데이터 + 각 열 드롭다운 필터 + 개소 수 정합성)
   # ==============================================================================
   elif menu == "🏢 설치이력관리":
     st.header("🏢 설치이력관리 (설치현황 공유문서 실시간 연동)")
@@ -475,81 +520,115 @@ if check_password():
     # 공유문서에서 해당 시트 전체 데이터 읽어오기
     df_sheet = load_google_sheet_by_name(selected_sheet)
 
-    # 로컬 DB에 추가된 신규 행이 있다면 병합 표시
+    # 로컬 DB에 유효하게 추가된 신규 행이 있다면 병합 표시 (건물명이 비어있지 않은 행만)
     conn = sqlite3.connect(DB_NAME)
     df_local = pd.read_sql(
-        "SELECT * FROM installation_local_additions WHERE category = ?",
+        "SELECT * FROM installation_local_additions WHERE category = ? AND TRIM(COALESCE(building_name, '')) != ''",
         conn,
         params=(selected_sheet,),
     )
     conn.close()
 
     if not df_local.empty and not df_sheet.empty:
-      local_mapped = pd.DataFrame()
-      local_mapped["No."] = [
-          f"신규-{i+1}" for i in range(len(df_local))
-      ]
-      if "건물명" in df_sheet.columns:
-        local_mapped["건물명"] = df_local["building_name"]
-      if "지역1" in df_sheet.columns:
-        local_mapped["지역1"] = df_local["region_1"]
-      if "지역2" in df_sheet.columns:
-        local_mapped["지역2"] = df_local["region_2"]
-      if "설치대수" in df_sheet.columns:
-        local_mapped["설치대수"] = df_local["install_count"]
-      if "설치일" in df_sheet.columns:
-        local_mapped["설치일"] = df_local["install_date"]
-      elif "설치일자" in df_sheet.columns:
-        local_mapped["설치일자"] = df_local["install_date"]
-      if "프로그램" in df_sheet.columns:
-        local_mapped["프로그램"] = df_local["program"]
-      if "version" in df_sheet.columns:
-        local_mapped["version"] = df_local["version"]
-      if "E/V android" in df_sheet.columns:
-        local_mapped["E/V android"] = df_local["ev_android"]
-      if "비고" in df_sheet.columns:
-        local_mapped["비고"] = df_local["notes"]
+      local_rows = []
+      for idx, lrow in df_local.iterrows():
+        new_entry = {col: "" for col in df_sheet.columns}
+        if "No." in new_entry:
+          new_entry["No."] = f"추가{idx+1}"
+        if "건물명" in new_entry:
+          new_entry["건물명"] = str(lrow.get("building_name", "")).strip()
+        if "지역1" in new_entry:
+          new_entry["지역1"] = str(lrow.get("region_1", "")).strip()
+        if "지역2" in new_entry:
+          new_entry["지역2"] = str(lrow.get("region_2", "")).strip()
+        if "설치대수" in new_entry:
+          new_entry["설치대수"] = str(lrow.get("install_count", "")).strip()
+        if "설치일" in new_entry:
+          new_entry["설치일"] = str(lrow.get("install_date", "")).strip()
+        if "설치일자" in new_entry:
+          new_entry["설치일자"] = str(lrow.get("install_date", "")).strip()
+        if "프로그램" in new_entry:
+          new_entry["프로그램"] = str(lrow.get("program", "")).strip()
+        if "version" in new_entry:
+          new_entry["version"] = str(lrow.get("version", "")).strip()
+        if "E/V android" in new_entry:
+          new_entry["E/V android"] = str(lrow.get("ev_android", "")).strip()
+        if "비고" in new_entry:
+          new_entry["비고"] = str(lrow.get("notes", "")).strip()
+        local_rows.append(new_entry)
 
-      df_sheet = pd.concat([df_sheet, local_mapped], ignore_index=True).fillna(
-          ""
-      )
+      if local_rows:
+        df_sheet = pd.concat(
+            [df_sheet, pd.DataFrame(local_rows)], ignore_index=True
+        ).fillna("")
 
-    # 통합 검색 필터 (모든 컬럼 대상)
+    # 통합 검색 필터
     search_inst = st.text_input(
-        f"🔍 [{selected_sheet}] 내 통합 검색 (건물명, 지역, 버전, 비고 등)",
-        placeholder="검색어를 입력하세요...",
+        f"🔍 [{selected_sheet}] 내 통합 키워드 검색",
+        placeholder="건물명, 지역, 설치대수, 설치일, 프로그램, 버전, 비고 등 검색...",
     )
-    if search_inst and not df_sheet.empty:
-      mask = df_sheet.apply(
+
+    # 각 열별 드롭다운 필터링 (No. 제외 주요 열 대상)
+    filtered_df = df_sheet.copy()
+    if not filtered_df.empty:
+      filterable_cols = [c for c in filtered_df.columns if c != "No."]
+      if filterable_cols:
+        with st.expander("🔽 열별 드롭다운 필터 (공유문서 필터 방식)", expanded=True):
+          # 한 줄에 최대 4개씩 드롭다운 배치
+          for start_i in range(0, len(filterable_cols), 4):
+            chunk_cols = filterable_cols[start_i : start_i + 4]
+            f_cols = st.columns(len(chunk_cols))
+            for idx_c, col_name in enumerate(chunk_cols):
+              unique_vals = sorted(
+                  [
+                      str(v).strip()
+                      for v in filtered_df[col_name].unique()
+                      if str(v).strip() != ""
+                  ]
+              )
+              options = ["전체"] + unique_vals
+              with f_cols[idx_c]:
+                selected_val = st.selectbox(
+                    f"{col_name}",
+                    options=options,
+                    key=f"filter_{selected_sheet}_{col_name}",
+                )
+                if selected_val != "전체":
+                  filtered_df = filtered_df[
+                      filtered_df[col_name].astype(str).str.strip()
+                      == selected_val
+                  ]
+
+    if search_inst and not filtered_df.empty:
+      mask = filtered_df.apply(
           lambda row: row.astype(str)
           .str.contains(search_inst, case=False, na=False)
           .any(),
           axis=1,
       )
-      df_sheet = df_sheet[mask]
+      filtered_df = filtered_df[mask]
 
     tab_list, tab_add = st.tabs(
-        [f"📋 {selected_sheet} 목록 ({len(df_sheet)}건)", "➕ 신규 현장 추가"]
+        [f"📋 {selected_sheet} 목록 ({len(filtered_df)}건)", "➕ 신규 현장 추가"]
     )
 
     with tab_list:
-      if not df_sheet.empty:
+      if not filtered_df.empty:
         st.caption(
-            "※ 공유문서의 실제 시트 열 구조와 전체 행 데이터를 그대로"
-            " 불러왔습니다."
+            f"공유문서 [{selected_sheet}] 원본 열 구조 및 전체 데이터 반영 (현재"
+            f" 표시: {len(filtered_df)}개소/건)"
         )
         st.data_editor(
-            df_sheet,
+            filtered_df,
             use_container_width=True,
             hide_index=True,
             num_rows="dynamic",
             key=f"ed_{selected_sheet}",
         )
       else:
-        st.warning(
-            f"[{selected_sheet}] 시트에서 데이터를 불러오지 못했습니다."
-            " 공유문서 링크 권한('링크가 있는 모든 사용자 보기')을"
-            " 확인해주세요."
+        st.info(
+            f"[{selected_sheet}] 조건에 해당하는 데이터가 없거나 시트를 불러오는"
+            " 중입니다."
         )
 
     with tab_add:
@@ -571,7 +650,7 @@ if check_password():
         i_n = st.text_area("비고", placeholder="상세 내용 입력")
 
         if st.form_submit_button("저장하기"):
-          if i_b:
+          if i_b.strip():
             conn = sqlite3.connect(DB_NAME)
             cursor = conn.cursor()
             cursor.execute(
@@ -583,15 +662,15 @@ if check_password():
                         """,
                 (
                     selected_sheet,
-                    i_b,
-                    i_r1,
-                    i_r2,
-                    i_c,
-                    i_d,
-                    i_p,
-                    i_v,
-                    i_a,
-                    i_n,
+                    i_b.strip(),
+                    i_r1.strip(),
+                    i_r2.strip(),
+                    i_c.strip(),
+                    i_d.strip(),
+                    i_p.strip(),
+                    i_v.strip(),
+                    i_a.strip(),
+                    i_n.strip(),
                 ),
             )
             conn.commit()
