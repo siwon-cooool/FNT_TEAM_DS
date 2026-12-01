@@ -55,7 +55,7 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
 
   raw_headers = [str(col).strip() for col in raw_df.iloc[header_idx]]
 
-  # 의미 있는 컬럼 인덱스만 선별 (헤더명이 있거나, 헤더가 비어있더라도 본문에 값이 있는 열)
+  # 의미 있는 컬럼 인덱스만 선별
   data_rows = raw_df.iloc[header_idx + 1 :].copy()
   valid_col_indices = []
   final_headers = []
@@ -75,7 +75,6 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
       valid_col_indices.append(col_idx)
       final_headers.append(clean_name)
     elif has_any_data:
-      # 헤더가 비어있지만 데이터가 존재하는 열 (예: 완료 여부 열 등)
       col_label = f"비고_{len(final_headers) + 1}"
       valid_col_indices.append(col_idx)
       final_headers.append(col_label)
@@ -86,18 +85,14 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   df = data_rows.iloc[:, valid_col_indices].copy()
   df.columns = final_headers
 
-  # 각 셀 앞뒤 공백 정리
   for col in df.columns:
     df[col] = df[col].astype(str).str.strip()
 
-  # '건물명' 기준 정제: 빈 행, 합계/총계 행 제거
   if "건물명" in df.columns:
     df = df[df["건물명"] != ""]
     df = df[~df["건물명"].isin(["합계", "총계", "소계"])]
 
-    # 'No.' 열이 있는 경우 실제 번호가 부여된 데이터 행만 추출 (하단 요약 숫자행 제외)
     if "No." in df.columns:
-      # No.가 순수 숫자(또는 숫자+점/공백)인 행만 필터링
       is_valid_no = df["No."].apply(
           lambda x: bool(re.fullmatch(r"\d+", str(x).strip()))
       )
@@ -202,6 +197,62 @@ def check_password():
     return True
 
 
+def render_top_row_filter(df: pd.DataFrame, key_prefix: str) -> pd.DataFrame:
+  """목록 상단 1행에 [열 선택] + [값 선택] 드롭다운을 배치하여 필터링합니다."""
+  if df.empty:
+    return df
+
+  filterable_cols = [c for c in df.columns if c != "No."]
+  if not filterable_cols:
+    return df
+
+  col_sel, val_sel, count_box = st.columns([2, 3, 2])
+  with col_sel:
+    target_col = st.selectbox(
+        "필터 열",
+        options=["선택 안함"] + filterable_cols,
+        key=f"{key_prefix}_col",
+        label_visibility="collapsed",
+    )
+
+  filtered = df.copy()
+  with val_sel:
+    if target_col == "선택 안함":
+      st.selectbox(
+          "필터 값",
+          options=["전체"],
+          key=f"{key_prefix}_val_disabled",
+          disabled=True,
+          label_visibility="collapsed",
+      )
+    else:
+      unique_vals = sorted(
+          [
+              str(v).strip()
+              for v in filtered[target_col].unique()
+              if str(v).strip() != ""
+          ]
+      )
+      selected_val = st.selectbox(
+          f"{target_col} 값",
+          options=["전체"] + unique_vals,
+          key=f"{key_prefix}_val_{target_col}",
+          label_visibility="collapsed",
+      )
+      if selected_val != "전체":
+        filtered = filtered[
+            filtered[target_col].astype(str).str.strip() == selected_val
+        ]
+
+  with count_box:
+    st.markdown(
+        f"<div style='padding-top: 6px; font-weight: 600;'>조회: {len(filtered)}건</div>",
+        unsafe_allow_html=True,
+    )
+
+  return filtered
+
+
 if check_password():
   st.title("🖥️ 디지털 사이니지 통합 자산 및 AS 관리 시스템")
   st.markdown(
@@ -261,21 +312,21 @@ if check_password():
     tab_a, tab_b = st.tabs(["📋 최근 AS 일지", "📦 최근 자재상태 변동"])
     with tab_a:
       if not df_logs.empty:
+        df_logs_view = df_logs.sort_values(by="log_id", ascending=False).head(
+            15
+        )
+        df_logs_view = render_top_row_filter(df_logs_view, "dash_logs")
         st.dataframe(
-            df_logs.sort_values(by="log_id", ascending=False).head(15),
-            use_container_width=True,
-            hide_index=True,
+            df_logs_view, use_container_width=True, hide_index=True
         )
       else:
         st.info("등록된 AS 이력이 없습니다.")
 
     with tab_b:
       if not df_mat.empty:
-        st.dataframe(
-            df_mat.sort_values(by="mat_id", ascending=False).head(15),
-            use_container_width=True,
-            hide_index=True,
-        )
+        df_mat_view = df_mat.sort_values(by="mat_id", ascending=False).head(15)
+        df_mat_view = render_top_row_filter(df_mat_view, "dash_mat")
+        st.dataframe(df_mat_view, use_container_width=True, hide_index=True)
       else:
         st.info("등록된 자재 이력이 없습니다.")
 
@@ -393,51 +444,27 @@ if check_password():
     tab1, tab2 = st.tabs(["📋 자재상태 전체 조회 및 편집", "➕ 자재 입출고/교체 신규 등록"])
 
     with tab1:
-      search_mat = st.text_input(
-          "🔍 자재 및 일련번호 검색",
-          placeholder="건물명, 자재명, S/N, 증상 키워드 입력...",
-      )
-
       conn = sqlite3.connect(DB_NAME)
-      if search_mat:
-        query = """
-                    SELECT 
-                        mat_id AS "No.",
-                        inbound_date AS "AS입고일",
-                        building_name AS "건물명",
-                        install_position AS "설치 위치",
-                        material_name AS "자재명",
-                        old_sn AS "교체전 일련번호",
-                        new_sn AS "교체후 일련번호",
-                        symptom AS "증상",
-                        notes AS "비고"
-                    FROM material_status
-                    WHERE building_name LIKE ? OR material_name LIKE ? OR old_sn LIKE ? OR new_sn LIKE ? OR symptom LIKE ?
-                    ORDER BY inbound_date DESC, mat_id DESC
-                """
-        lp = f"%{search_mat}%"
-        df_mat = pd.read_sql(query, conn, params=(lp, lp, lp, lp, lp))
-      else:
-        query = """
-                    SELECT 
-                        mat_id AS "No.",
-                        inbound_date AS "AS입고일",
-                        building_name AS "건물명",
-                        install_position AS "설치 위치",
-                        material_name AS "자재명",
-                        old_sn AS "교체전 일련번호",
-                        new_sn AS "교체후 일련번호",
-                        symptom AS "증상",
-                        notes AS "비고"
-                    FROM material_status
-                    ORDER BY inbound_date DESC, mat_id DESC
-                """
-        df_mat = pd.read_sql(query, conn)
+      query = """
+                SELECT 
+                    mat_id AS "No.",
+                    inbound_date AS "AS입고일",
+                    building_name AS "건물명",
+                    install_position AS "설치 위치",
+                    material_name AS "자재명",
+                    old_sn AS "교체전 일련번호",
+                    new_sn AS "교체후 일련번호",
+                    symptom AS "증상",
+                    notes AS "비고"
+                FROM material_status
+                ORDER BY inbound_date DESC, mat_id DESC
+            """
+      df_mat = pd.read_sql(query, conn).fillna("")
       conn.close()
 
-      st.write(f"총 **{len(df_mat)}** 건 조회됨 (표를 직접 수정하면 실시간 반영됩니다)")
+      df_mat_filtered = render_top_row_filter(df_mat, "mat_top_filter")
       st.data_editor(
-          df_mat,
+          df_mat_filtered,
           use_container_width=True,
           hide_index=True,
           num_rows="dynamic",
@@ -486,7 +513,7 @@ if check_password():
             st.warning("⚠️ 건물명은 필수입니다.")
 
   # ==============================================================================
-  # [메뉴 4] 설치이력관리 (공유문서 시트 전체 데이터 + 각 열 드롭다운 필터 + 개소 수 정합성)
+  # [메뉴 4] 설치이력관리 (목록 상단 1행 필터 적용)
   # ==============================================================================
   elif menu == "🏢 설치이력관리":
     st.header("🏢 설치이력관리 (설치현황 공유문서 실시간 연동)")
@@ -517,10 +544,8 @@ if check_password():
         st.cache_data.clear()
         st.rerun()
 
-    # 공유문서에서 해당 시트 전체 데이터 읽어오기
     df_sheet = load_google_sheet_by_name(selected_sheet)
 
-    # 로컬 DB에 유효하게 추가된 신규 행이 있다면 병합 표시 (건물명이 비어있지 않은 행만)
     conn = sqlite3.connect(DB_NAME)
     df_local = pd.read_sql(
         "SELECT * FROM installation_local_additions WHERE category = ? AND TRIM(COALESCE(building_name, '')) != ''",
@@ -562,73 +587,27 @@ if check_password():
             [df_sheet, pd.DataFrame(local_rows)], ignore_index=True
         ).fillna("")
 
-    # 통합 검색 필터
-    search_inst = st.text_input(
-        f"🔍 [{selected_sheet}] 내 통합 키워드 검색",
-        placeholder="건물명, 지역, 설치대수, 설치일, 프로그램, 버전, 비고 등 검색...",
-    )
-
-    # 각 열별 드롭다운 필터링 (No. 제외 주요 열 대상)
-    filtered_df = df_sheet.copy()
-    if not filtered_df.empty:
-      filterable_cols = [c for c in filtered_df.columns if c != "No."]
-      if filterable_cols:
-        with st.expander("🔽 열별 드롭다운 필터 (공유문서 필터 방식)", expanded=True):
-          # 한 줄에 최대 4개씩 드롭다운 배치
-          for start_i in range(0, len(filterable_cols), 4):
-            chunk_cols = filterable_cols[start_i : start_i + 4]
-            f_cols = st.columns(len(chunk_cols))
-            for idx_c, col_name in enumerate(chunk_cols):
-              unique_vals = sorted(
-                  [
-                      str(v).strip()
-                      for v in filtered_df[col_name].unique()
-                      if str(v).strip() != ""
-                  ]
-              )
-              options = ["전체"] + unique_vals
-              with f_cols[idx_c]:
-                selected_val = st.selectbox(
-                    f"{col_name}",
-                    options=options,
-                    key=f"filter_{selected_sheet}_{col_name}",
-                )
-                if selected_val != "전체":
-                  filtered_df = filtered_df[
-                      filtered_df[col_name].astype(str).str.strip()
-                      == selected_val
-                  ]
-
-    if search_inst and not filtered_df.empty:
-      mask = filtered_df.apply(
-          lambda row: row.astype(str)
-          .str.contains(search_inst, case=False, na=False)
-          .any(),
-          axis=1,
-      )
-      filtered_df = filtered_df[mask]
-
     tab_list, tab_add = st.tabs(
-        [f"📋 {selected_sheet} 목록 ({len(filtered_df)}건)", "➕ 신규 현장 추가"]
+        [f"📋 {selected_sheet} 목록 ({len(df_sheet)}건)", "➕ 신규 현장 추가"]
     )
 
     with tab_list:
-      if not filtered_df.empty:
-        st.caption(
-            f"공유문서 [{selected_sheet}] 원본 열 구조 및 전체 데이터 반영 (현재"
-            f" 표시: {len(filtered_df)}개소/건)"
+      if not df_sheet.empty:
+        filtered_sheet_df = render_top_row_filter(
+            df_sheet, f"inst_{selected_sheet}"
         )
         st.data_editor(
-            filtered_df,
+            filtered_sheet_df,
             use_container_width=True,
             hide_index=True,
             num_rows="dynamic",
             key=f"ed_{selected_sheet}",
         )
       else:
-        st.info(
-            f"[{selected_sheet}] 조건에 해당하는 데이터가 없거나 시트를 불러오는"
-            " 중입니다."
+        st.warning(
+            f"[{selected_sheet}] 시트에서 데이터를 불러오지 못했습니다."
+            " 공유문서 링크 권한('링크가 있는 모든 사용자 보기')을"
+            " 확인해주세요."
         )
 
     with tab_add:
