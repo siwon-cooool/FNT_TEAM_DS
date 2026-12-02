@@ -15,6 +15,43 @@ INSTALL_SHEET_ID = "12-GkUyvORMFkPenI5OdGQnUbVZKHGDsp4g6zgKqapEg"
 MATERIAL_SHEET_ID = "1KTOuJoxxBIVM6rCL3PrQgkt7jwd4vK-kI7v4O-9aK0E"
 PROCUREMENT_SHEET_ID = "1HaSkhrMVXaxtRe7q7o__qq0dd1ggRwWGfL4iwLslcP4"
 MONITOR_SIZE_COL = '모니터 사이즈( " )'
+FNT_SERIAL_COL = "F&T 일련번호"
+FNT_SERIAL_GUIDE = "[인치/0/생산년도/월/순번]"
+
+
+def apply_horizontal_scroll_styles():
+  """표 컨테이너가 브라우저 폭을 넘어가도 좌우 스크롤 바가 잘 보이고 자연스럽게 동작하도록 보완합니다."""
+  st.markdown(
+      """
+        <style>
+        div[data-testid="stDataFrame"] > div,
+        div[data-testid="stDataEditor"] > div {
+            overflow-x: auto !important;
+            max-width: 100% !important;
+        }
+        div[data-testid="stDataFrame"] table,
+        div[data-testid="stDataEditor"] table {
+            width: max-content !important;
+            min-width: 100% !important;
+        }
+        </style>
+        """,
+      unsafe_allow_html=True,
+  )
+
+
+def build_column_config(df: pd.DataFrame) -> dict:
+  """표 열 설정을 구성합니다. 'F&T 일련번호'는 마우스오버 시 작성가이드 팝업을 표시합니다."""
+  config = {}
+  if df is None or df.empty:
+    return config
+  for col in df.columns:
+    if col == FNT_SERIAL_COL:
+      config[col] = st.column_config.TextColumn(
+          FNT_SERIAL_COL,
+          help=FNT_SERIAL_GUIDE,
+      )
+  return config
 
 
 def clean_cell(val) -> str:
@@ -307,7 +344,10 @@ def load_procurement_delivery_sheet(sheet_name: str) -> pd.DataFrame:
 
   for i in range(last_valid_idx + 1):
     h = headers[i] if i < len(headers) else ""
-    if h != "":
+    h_nospace = h.replace(" ", "")
+    if h_nospace in ["F&T일련번호", "FNT일련번호"]:
+      base_name = FNT_SERIAL_COL
+    elif h != "":
       base_name = h
     else:
       base_name = "구분" if i == 0 else f"비고_{i + 1}"
@@ -513,6 +553,8 @@ def render_top_row_filter(
 
 
 if check_password():
+  apply_horizontal_scroll_styles()
+
   st.title("🖥️ 디지털 사이니지 통합 자산 및 AS 관리 시스템")
   st.markdown(
       "설치 현황, **TL(제조사)·FNT(조달청) 이원화 일련번호**, 그리고 AS"
@@ -698,7 +740,6 @@ if check_password():
         " 이력을 공유문서와 실시간 동기화하여 관리합니다."
     )
 
-    # 2단계: 자산관리 하위 메뉴 (자재상태 / 조달납품현황)
     st.sidebar.markdown("---")
     st.sidebar.markdown("### 📂 자산관리")
     selected_asset_sub = st.sidebar.radio(
@@ -828,7 +869,6 @@ if check_password():
               st.warning("⚠️ 건물명은 필수입니다.")
 
     elif selected_asset_sub == "조달납품현황":
-      # 3단계: 조달납품현황 하위 메뉴 (25인치, 32인치, 55인치, 셋톱박스)
       PROCUREMENT_ITEMS = ["25인치", "32인치", "55인치", "셋톱박스"]
       st.sidebar.markdown("#### ↳ 조달납품현황 품목")
       selected_proc_item = st.sidebar.radio(
@@ -858,6 +898,7 @@ if check_password():
             use_container_width=True,
             hide_index=False,
             num_rows="dynamic",
+            column_config=build_column_config(df_proc_filtered),
             key=f"proc_editor_{selected_proc_item}",
         )
       else:
