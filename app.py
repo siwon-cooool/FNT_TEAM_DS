@@ -14,6 +14,11 @@ st.set_page_config(
 INSTALL_SHEET_ID = "12-GkUyvORMFkPenI5OdGQnUbVZKHGDsp4g6zgKqapEg"
 
 
+def clean_header_text(text: str) -> str:
+  """헤더 문자열의 줄바꿈 및 다중 공백을 정규화합니다."""
+  return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
 def set_index_from_one(df: pd.DataFrame) -> pd.DataFrame:
   """데이터프레임의 인덱스를 1부터 시작하는 순번으로 정렬합니다."""
   if df is None or df.empty:
@@ -30,23 +35,61 @@ def drop_redundant_seq_columns(df: pd.DataFrame) -> pd.DataFrame:
   cols_to_drop = [
       col
       for col in df.columns
-      if str(col).strip() == "No."
-      or re.fullmatch(r"비고_\d+", str(col).strip())
+      if clean_header_text(col) == "No."
+      or re.fullmatch(r"비고_\d+", clean_header_text(col))
   ]
   if cols_to_drop:
     df = df.drop(columns=cols_to_drop)
   return df
 
 
+def ensure_install_columns(df: pd.DataFrame) -> pd.DataFrame:
+  """모든 메뉴 표에 '설치대수'와 '설치일자' 열이 존재하도록 보완합니다.
+
+  기존 시트에 해당 열이 없거나 표기명이 달라도 열을 추가해 표시합니다.
+  """
+  if df is None:
+    return set_index_from_one(pd.DataFrame(columns=["설치대수", "설치일자"]))
+
+  out = df.copy()
+  # 유사 헤더명 정규화
+  rename_candidates = {}
+  for col in out.columns:
+    norm = clean_header_text(col)
+    if norm in ["설치 대수", "대수"] and "설치대수" not in out.columns:
+      rename_candidates[col] = "설치대수"
+    elif norm in ["설치 일자"] and "설치일자" not in out.columns:
+      rename_candidates[col] = "설치일자"
+  if rename_candidates:
+    out = out.rename(columns=rename_candidates)
+
+  if out.empty:
+    for req_col in ["설치대수", "설치일자"]:
+      if req_col not in out.columns:
+        out[req_col] = pd.Series(dtype="str")
+    return set_index_from_one(out)
+
+  if "설치대수" not in out.columns:
+    out["설치대수"] = ""
+
+  if "설치일자" not in out.columns:
+    if "설치일" in out.columns:
+      out["설치일자"] = out["설치일"].astype(str).str.strip()
+    else:
+      out["설치일자"] = ""
+  else:
+    if "설치일" in out.columns:
+      empty_mask = out["설치일자"].astype(str).str.strip() == ""
+      out.loc[empty_mask, "설치일자"] = (
+          out.loc[empty_mask, "설치일"].astype(str).str.strip()
+      )
+
+  return set_index_from_one(out)
+
+
 @st.cache_data(ttl=60)
 def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
-  """공유문서(설치현황)에서 특정 시트 이름의 전체 데이터를 정확히 읽어오는 함수.
-
-  - 헤더 행('No.' 또는 '건물명')을 정확히 찾아 열 구조를 유지합니다.
-  - '설치대수', '설치일'/'설치일자' 등 데이터 열을 유지하되, 중복 순번('No.') 및
-    '비고_1' 등 자동 생성 순번 열은 제거합니다.
-  - 실제 데이터 행만 정제하여 개소 수 오류를 방지합니다.
-  """
+  """공유문서(설치현황)에서 특정 시트 이름의 전체 데이터를 정확히 읽어오는 함수."""
   encoded_name = urllib.parse.quote(sheet_name)
   url = f"https://docs.google.com/spreadsheets/d/{INSTALL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet={encoded_name}"
 
@@ -54,30 +97,42 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
     raw_df = pd.read_csv(url, header=None, dtype=str, keep_default_na=False)
   except Exception as e:
     st.error(f"시트 데이터를 불러오는 중 오류가 발생했습니다 ({sheet_name}): {e}")
-    return pd.DataFrame()
+    return ensure_install_columns(pd.DataFrame())
 
   if raw_df.empty:
-    return pd.DataFrame()
+    return ensure_install_columns(pd.DataFrame())
 
-  # 실제 테이블 헤더 행 찾기 ('No.'와 '건물명'이 함께 있거나 '건물명'이 포함된 행)
+  # 1순위: '건물명'과 함께 '설치대수', '설치일', '설치일자', '지역1' 중 하나 이상이 포함된 헤더 행 탐색
   header_idx = None
   for idx, row in raw_df.iterrows():
-    row_vals = [str(v).strip() for v in row.values]
-    if "건물명" in row_vals and ("No." in row_vals or "지역1" in row_vals):
+    row_vals = [clean_header_text(v) for v in row.values]
+    if "건물명" in row_vals and any(
+        k in row_vals
+        for k in ["설치대수", "설치일", "설치일자", "지역1", "프로그램"]
+    ):
       header_idx = idx
       break
 
+  # 2순위: '건물명'과 'No.'가 함께 있는 행 탐색
   if header_idx is None:
     for idx, row in raw_df.iterrows():
-      row_vals = [str(v).strip() for v in row.values]
+      row_vals = [clean_header_text(v) for v in row.values]
+      if "건물명" in row_vals and "No." in row_vals:
+        header_idx = idx
+        break
+
+  # 3순위: '건물명' 또는 'No.'가 단독 포함된 행 탐색
+  if header_idx is None:
+    for idx, row in raw_df.iterrows():
+      row_vals = [clean_header_text(v) for v in row.values]
       if "건물명" in row_vals or "No." in row_vals:
         header_idx = idx
         break
 
   if header_idx is None:
-    return pd.DataFrame()
+    return ensure_install_columns(pd.DataFrame())
 
-  raw_headers = [str(col).strip() for col in raw_df.iloc[header_idx]]
+  raw_headers = [clean_header_text(col) for col in raw_df.iloc[header_idx]]
 
   data_rows = raw_df.iloc[header_idx + 1 :].copy()
   valid_col_indices = []
@@ -103,7 +158,7 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
       final_headers.append(col_label)
 
   if not valid_col_indices:
-    return pd.DataFrame()
+    return ensure_install_columns(pd.DataFrame())
 
   df = data_rows.iloc[:, valid_col_indices].copy()
   df.columns = final_headers
@@ -125,6 +180,7 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
         df = df[~df["건물명"].str.fullmatch(r"\d+")]
 
   df = drop_redundant_seq_columns(df)
+  df = ensure_install_columns(df)
   return set_index_from_one(df)
 
 
@@ -222,7 +278,7 @@ def check_password():
 
 def render_top_row_filter(df: pd.DataFrame, key_prefix: str) -> pd.DataFrame:
   """목록 상단 1행에 [열 선택] + [값 선택] 드롭다운을 배치하여 필터링합니다."""
-  df = drop_redundant_seq_columns(df)
+  df = ensure_install_columns(drop_redundant_seq_columns(df))
   if df.empty:
     return set_index_from_one(df)
 
@@ -343,7 +399,7 @@ if check_password():
         )
         if "log_id" in df_logs_view.columns:
           df_logs_view = df_logs_view.drop(columns=["log_id"])
-        df_logs_view = set_index_from_one(df_logs_view)
+        df_logs_view = ensure_install_columns(df_logs_view)
         df_logs_view = render_top_row_filter(df_logs_view, "dash_logs")
         st.dataframe(
             df_logs_view, use_container_width=True, hide_index=False
@@ -356,7 +412,7 @@ if check_password():
         df_mat_view = df_mat.sort_values(by="mat_id", ascending=False).head(15)
         if "mat_id" in df_mat_view.columns:
           df_mat_view = df_mat_view.drop(columns=["mat_id"])
-        df_mat_view = set_index_from_one(df_mat_view)
+        df_mat_view = ensure_install_columns(df_mat_view)
         df_mat_view = render_top_row_filter(df_mat_view, "dash_mat")
         st.dataframe(
             df_mat_view, use_container_width=True, hide_index=False
@@ -492,8 +548,8 @@ if check_password():
                 FROM material_status
                 ORDER BY inbound_date DESC, mat_id DESC
             """
-      df_mat = drop_redundant_seq_columns(
-          set_index_from_one(pd.read_sql(query, conn).fillna(""))
+      df_mat = ensure_install_columns(
+          drop_redundant_seq_columns(pd.read_sql(query, conn).fillna(""))
       )
       conn.close()
 
@@ -548,7 +604,7 @@ if check_password():
             st.warning("⚠️ 건물명은 필수입니다.")
 
   # ==============================================================================
-  # [메뉴 4] 설치이력관리 (중복 순번 및 비고_1 열 제거, index 1부터 자동 표시)
+  # [메뉴 4] 설치이력관리 ('오피스보드설치현황' 포함 전 시트 '설치대수', '설치일자' 보장)
   # ==============================================================================
   elif menu == "🏢 설치이력관리":
     st.header("🏢 설치이력관리 (설치현황 공유문서 실시간 연동)")
@@ -579,8 +635,8 @@ if check_password():
         st.cache_data.clear()
         st.rerun()
 
-    df_sheet = drop_redundant_seq_columns(
-        load_google_sheet_by_name(selected_sheet)
+    df_sheet = ensure_install_columns(
+        drop_redundant_seq_columns(load_google_sheet_by_name(selected_sheet))
     )
 
     conn = sqlite3.connect(DB_NAME)
@@ -603,10 +659,10 @@ if check_password():
           new_entry["지역2"] = str(lrow.get("region_2", "")).strip()
         if "설치대수" in new_entry:
           new_entry["설치대수"] = str(lrow.get("install_count", "")).strip()
-        if "설치일" in new_entry:
-          new_entry["설치일"] = str(lrow.get("install_date", "")).strip()
         if "설치일자" in new_entry:
           new_entry["설치일자"] = str(lrow.get("install_date", "")).strip()
+        if "설치일" in new_entry:
+          new_entry["설치일"] = str(lrow.get("install_date", "")).strip()
         if "프로그램" in new_entry:
           new_entry["프로그램"] = str(lrow.get("program", "")).strip()
         if "version" in new_entry:
@@ -618,15 +674,17 @@ if check_password():
         local_rows.append(new_entry)
 
       if local_rows:
-        df_sheet = drop_redundant_seq_columns(
-            set_index_from_one(
-                pd.concat(
-                    [df_sheet, pd.DataFrame(local_rows)], ignore_index=True
-                ).fillna("")
+        df_sheet = ensure_install_columns(
+            drop_redundant_seq_columns(
+                set_index_from_one(
+                    pd.concat(
+                        [df_sheet, pd.DataFrame(local_rows)], ignore_index=True
+                    ).fillna("")
+                )
             )
         )
 
-    df_sheet = set_index_from_one(drop_redundant_seq_columns(df_sheet))
+    df_sheet = ensure_install_columns(drop_redundant_seq_columns(df_sheet))
 
     tab_list, tab_add = st.tabs(
         [f"📋 {selected_sheet} 목록 ({len(df_sheet)}건)", "➕ 신규 현장 추가"]
@@ -661,7 +719,7 @@ if check_password():
           i_r2 = st.text_input("지역2", placeholder="구/군 (예: 강남구)")
         with c2:
           i_c = st.text_input("설치대수", value="1")
-          i_d = st.text_input("설치일 / 설치일자", placeholder="예: 2026. 11. 18")
+          i_d = st.text_input("설치일자", placeholder="예: 2026. 11. 18")
           i_p = st.text_input("프로그램", placeholder="예: ARV, I-Vision")
         with c3:
           i_v = st.text_input("version", placeholder="예: 2.0.11")
