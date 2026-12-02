@@ -14,8 +14,13 @@ st.set_page_config(
 INSTALL_SHEET_ID = "12-GkUyvORMFkPenI5OdGQnUbVZKHGDsp4g6zgKqapEg"
 
 
-def clean_text(val) -> str:
-  return re.sub(r"\s+", " ", str(val or "")).strip()
+def clean_cell(val) -> str:
+  if val is None:
+    return ""
+  s = str(val)
+  if s.strip().lower() == "nan":
+    return ""
+  return re.sub(r"[ \t]+", " ", s).strip()
 
 
 def set_index_from_one(df: pd.DataFrame) -> pd.DataFrame:
@@ -27,46 +32,64 @@ def set_index_from_one(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def normalize_table(df: pd.DataFrame) -> pd.DataFrame:
-  """열 상단 제목을 '설치일자'로 통일하고, 불필요한 열(No., 비고_숫자, 숫자만 있는 열)을 제거합니다."""
+  """'설치일' / '설치일자' 열 제목을 '설치일자'로 통일하고, 값은 그대로 유지합니다."""
   if df is None or df.empty:
     return set_index_from_one(df)
 
   out = df.copy()
-  rename_map = {}
-  drop_cols = []
+  new_cols = []
+  seen = {}
 
   for col in out.columns:
-    c = clean_text(col)
+    c = clean_cell(col)
     c_nospace = c.replace(" ", "")
-    if c == "No." or re.fullmatch(r"비고_\d+", c) or re.fullmatch(r"\d+", c):
-      drop_cols.append(col)
-    elif c_nospace in ["설치일", "설치일자"] and col != "설치일자":
-      rename_map[col] = "설치일자"
+    if c_nospace in ["설치일", "설치일자"]:
+      target_name = "설치일자"
+    else:
+      target_name = c if c else "비고"
 
-  if drop_cols:
-    out = out.drop(columns=drop_cols)
-  if rename_map:
-    out = out.rename(columns=rename_map)
+    if target_name in seen:
+      seen[target_name] += 1
+      final_name = f"{target_name}_{seen[target_name]}"
+    else:
+      seen[target_name] = 0
+      final_name = target_name
+    new_cols.append(final_name)
 
-  # '설치일자' 열이 중복으로 생긴 경우 값만 그대로 이어 붙이고 중복 열 제거
-  if list(out.columns).count("설치일자") > 1:
-    date_cols = [c for c in out.columns if c == "설치일자"]
-    base = out[date_cols[0]].astype(str)
+  out.columns = new_cols
+
+  # '설치일자_1' 등 중복으로 나뉜 설치일자 열이 있으면 비어 있는 값만 채워 병합
+  date_cols = [
+      c for c in out.columns if c == "설치일자" or c.startswith("설치일자_")
+  ]
+  if len(date_cols) > 1:
+    base = out[date_cols[0]].astype(str).map(clean_cell)
     for extra in date_cols[1:]:
-      extra_vals = out[extra].astype(str)
-      base = base.where(base.str.strip() != "", extra_vals)
+      extra_vals = out[extra].astype(str).map(clean_cell)
+      base = base.where(base != "", extra_vals)
     out = out.drop(columns=date_cols)
     out["설치일자"] = base
 
+  # 불필요한 No. 열 및 숫자로만 된 헤더 열 제거 (설치대수, 설치일자는 보존)
+  drop_cols = []
   for col in out.columns:
-    out[col] = out[col].astype(str).apply(clean_text)
+    if col in ["설치대수", "설치일자"]:
+      continue
+    if col == "No." or re.fullmatch(r"\d+", col):
+      drop_cols.append(col)
+
+  if drop_cols:
+    out = out.drop(columns=drop_cols)
+
+  for col in out.columns:
+    out[col] = out[col].astype(str).map(clean_cell)
 
   return set_index_from_one(out)
 
 
 @st.cache_data(ttl=15)
 def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
-  """공유문서에서 지정된 시트의 실제 표 머리글과 본문 데이터를 그대로 읽어옵니다."""
+  """공유문서에서 지정된 시트의 표 머리글과 본문 데이터를 그대로 읽어옵니다."""
   encoded_name = urllib.parse.quote(sheet_name)
   url = f"https://docs.google.com/spreadsheets/d/{INSTALL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet={encoded_name}"
 
@@ -79,25 +102,22 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   if raw_df.empty:
     return set_index_from_one(pd.DataFrame())
 
-  # 상단 요약/현황 영역을 건너뛰고 실제 본문 표의 머리글 행 찾기
+  # '건물명'과 함께 '설치대수' 또는 '설치일/설치일자' 또는 '지역1'이 있는 실제 표 머리글 행 선택
   header_idx = None
   for idx, row in raw_df.iterrows():
-    vals = [clean_text(v) for v in row.values]
+    vals = [clean_cell(v) for v in row.values]
     has_building = "건물명" in vals
-    has_table_cols = (
-        "No." in vals
-        or any(
-            v.replace(" ", "") in ["설치대수", "설치일", "설치일자", "지역1"]
-            for v in vals
-        )
+    has_expected = any(
+        v.replace(" ", "") in ["설치대수", "설치일", "설치일자", "지역1", "No."]
+        for v in vals
     )
-    if has_building and has_table_cols:
+    if has_building and has_expected:
       header_idx = idx
       break
 
   if header_idx is None:
     for idx, row in raw_df.iterrows():
-      vals = [clean_text(v) for v in row.values]
+      vals = [clean_cell(v) for v in row.values]
       if "건물명" in vals:
         header_idx = idx
         break
@@ -105,40 +125,40 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   if header_idx is None:
     return set_index_from_one(pd.DataFrame())
 
-  headers = [clean_text(c) for c in raw_df.iloc[header_idx]]
+  headers = [clean_cell(c) for c in raw_df.iloc[header_idx]]
   body = raw_df.iloc[header_idx + 1 :].copy()
 
-  keep_indices = []
-  keep_names = []
-  seen = {}
-
+  # 마지막 빈 열(예: K열)을 제외하고 유효한 헤더 열만 유지
+  last_valid_idx = -1
   for i, h in enumerate(headers):
-    col_has_data = (
-        any(clean_text(v) != "" for v in body.iloc[:, i])
+    has_val = (
+        any(clean_cell(v) != "" for v in body.iloc[:, i])
         if not body.empty
         else False
     )
-    if h != "":
-      name = h
-      if name in seen:
-        seen[name] += 1
-        name = f"{name}_{seen[name]}"
-      else:
-        seen[name] = 0
-      keep_indices.append(i)
-      keep_names.append(name)
-    elif col_has_data:
-      keep_indices.append(i)
-      keep_names.append(f"비고_{len(keep_names) + 1}")
+    if h != "" or has_val:
+      last_valid_idx = i
 
-  if not keep_indices:
+  if last_valid_idx < 0:
     return set_index_from_one(pd.DataFrame())
 
-  df = body.iloc[:, keep_indices].copy()
-  df.columns = keep_names
+  df = body.iloc[:, : last_valid_idx + 1].copy()
+  col_names = []
+  seen = {}
+  for i in range(last_valid_idx + 1):
+    h = headers[i] if i < len(headers) else ""
+    name = h if h != "" else f"비고_{i + 1}"
+    if name in seen:
+      seen[name] += 1
+      name = f"{name}_{seen[name]}"
+    else:
+      seen[name] = 0
+    col_names.append(name)
+
+  df.columns = col_names
 
   for col in df.columns:
-    df[col] = df[col].astype(str).apply(clean_text)
+    df[col] = df[col].astype(str).map(clean_cell)
 
   if "건물명" in df.columns:
     df = df[df["건물명"] != ""]
@@ -607,23 +627,23 @@ if check_password():
       for _, lrow in df_local.iterrows():
         new_entry = {col: "" for col in df_sheet.columns}
         if "건물명" in new_entry:
-          new_entry["건물명"] = clean_text(lrow.get("building_name", ""))
+          new_entry["건물명"] = clean_cell(lrow.get("building_name", ""))
         if "지역1" in new_entry:
-          new_entry["지역1"] = clean_text(lrow.get("region_1", ""))
+          new_entry["지역1"] = clean_cell(lrow.get("region_1", ""))
         if "지역2" in new_entry:
-          new_entry["지역2"] = clean_text(lrow.get("region_2", ""))
+          new_entry["지역2"] = clean_cell(lrow.get("region_2", ""))
         if "설치대수" in new_entry:
-          new_entry["설치대수"] = clean_text(lrow.get("install_count", ""))
+          new_entry["설치대수"] = clean_cell(lrow.get("install_count", ""))
         if "설치일자" in new_entry:
-          new_entry["설치일자"] = clean_text(lrow.get("install_date", ""))
+          new_entry["설치일자"] = clean_cell(lrow.get("install_date", ""))
         if "프로그램" in new_entry:
-          new_entry["프로그램"] = clean_text(lrow.get("program", ""))
+          new_entry["프로그램"] = clean_cell(lrow.get("program", ""))
         if "version" in new_entry:
-          new_entry["version"] = clean_text(lrow.get("version", ""))
+          new_entry["version"] = clean_cell(lrow.get("version", ""))
         if "E/V android" in new_entry:
-          new_entry["E/V android"] = clean_text(lrow.get("ev_android", ""))
+          new_entry["E/V android"] = clean_cell(lrow.get("ev_android", ""))
         if "비고" in new_entry:
-          new_entry["비고"] = clean_text(lrow.get("notes", ""))
+          new_entry["비고"] = clean_cell(lrow.get("notes", ""))
         local_rows.append(new_entry)
 
       if local_rows:
