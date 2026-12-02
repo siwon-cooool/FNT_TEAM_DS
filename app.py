@@ -763,4 +763,45 @@ if check_password():
       with st.form(f"f_{selected_sheet}"):
         c1, c2, c3 = st.columns(3)
         with c1:
-          i_b = st.
+          i_b = st.text_input("건물명", placeholder="건물명 입력")
+          i_r1 = st.text_input("지역1", placeholder="시/도 (예: 서울)")
+          i_r2 = st.text_input("지역2", placeholder="구/군 (예: 강남구)")
+        with c2:
+          i_c = st.text_input("설치대수", value="1")
+          i_d = st.text_input("설치일자", placeholder="예: 2026. 11. 18")
+          i_p = st.text_input("프로그램", placeholder="예: ARV, I-Vision")
+        with c3:
+          i_v = st.text_input("version", placeholder="예: 2.0.11")
+          i_a = st.text_input("E/V android", placeholder="예: 5.0, 7.0")
+
+        i_n = st.text_area("비고", placeholder="상세 내용 입력")
+
+        if st.form_submit_button("저장하기"):
+          if i_b.strip():
+            conn = sqlite3.connect(DB_NAME)
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                            INSERT INTO installation_local_additions (
+                                category, building_name, region_1, region_2, install_count,
+                                install_date, program, version, ev_android, notes
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                (
+                    selected_sheet,
+                    i_b.strip(),
+                    i_r1.strip(),
+                    i_r2.strip(),
+                    i_c.strip(),
+                    i_d.strip(),
+                    i_p.strip(),
+                    i_v.strip(),
+                    i_a.strip(),
+                    i_n.strip(),
+                ),
+            )
+            conn.commit()
+            conn.close()
+            st.success("✅ 추가되었습니다! 목록 탭에서 바로 확인됩니다.")
+          else:
+            st.warning("⚠️ 건물명은 필수 입력 항목입니다.")
