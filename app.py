@@ -19,34 +19,13 @@ FNT_SERIAL_COL = "F&T 일련번호"
 FNT_SERIAL_GUIDE = "[인치/0/생산년도/월/순번]"
 
 
-def apply_horizontal_scroll_styles():
-  """표 컨테이너가 브라우저 폭을 넘어가도 좌우 스크롤 바가 잘 보이고 자연스럽게 동작하도록 보완합니다."""
-  st.markdown(
-      """
-        <style>
-        div[data-testid="stDataFrame"] > div,
-        div[data-testid="stDataEditor"] > div {
-            overflow-x: auto !important;
-            max-width: 100% !important;
-        }
-        div[data-testid="stDataFrame"] table,
-        div[data-testid="stDataEditor"] table {
-            width: max-content !important;
-            min-width: 100% !important;
-        }
-        </style>
-        """,
-      unsafe_allow_html=True,
-  )
-
-
 def build_column_config(df: pd.DataFrame) -> dict:
   """표 열 설정을 구성합니다. 'F&T 일련번호'는 마우스오버 시 작성가이드 팝업을 표시합니다."""
   config = {}
   if df is None or df.empty:
     return config
   for col in df.columns:
-    if col == FNT_SERIAL_COL:
+    if col == FNT_SERIAL_COL or "F&T 일련번호" in col or "FNT 일련번호" in col:
       config[col] = st.column_config.TextColumn(
           FNT_SERIAL_COL,
           help=FNT_SERIAL_GUIDE,
@@ -108,13 +87,15 @@ def normalize_table(df: pd.DataFrame) -> pd.DataFrame:
       rename_map[col] = "설치대수"
     elif c == "비고_6" or c_nospace in ["설치일", "설치일자"]:
       rename_map[col] = "설치일자"
+    elif "F&T일련번호" in c_nospace or "FNT일련번호" in c_nospace:
+      rename_map[col] = FNT_SERIAL_COL
 
   if drop_cols:
     out = out.drop(columns=drop_cols)
   if rename_map:
     out = out.rename(columns=rename_map)
 
-  for target_col in ["설치대수", "설치일자"]:
+  for target_col in ["설치대수", "설치일자", FNT_SERIAL_COL]:
     dup_cols = [
         c
         for c in out.columns
@@ -315,7 +296,10 @@ def load_procurement_delivery_sheet(sheet_name: str) -> pd.DataFrame:
   header_idx = None
   for idx, row in raw_df.iterrows():
     vals = [clean_cell(v) for v in row.values]
-    if any(k in vals for k in ["물품식별번호", "발주처", "기존 일련번호"]):
+    if any(
+        any(k in v for k in ["물품식별번호", "발주처", "기존 일련번호", "F&T 일련번호"])
+        for v in vals
+    ):
       header_idx = idx
       break
 
@@ -345,7 +329,7 @@ def load_procurement_delivery_sheet(sheet_name: str) -> pd.DataFrame:
   for i in range(last_valid_idx + 1):
     h = headers[i] if i < len(headers) else ""
     h_nospace = h.replace(" ", "")
-    if h_nospace in ["F&T일련번호", "FNT일련번호"]:
+    if "F&T일련번호" in h_nospace or "FNT일련번호" in h_nospace:
       base_name = FNT_SERIAL_COL
     elif h != "":
       base_name = h
@@ -553,8 +537,6 @@ def render_top_row_filter(
 
 
 if check_password():
-  apply_horizontal_scroll_styles()
-
   st.title("🖥️ 디지털 사이니지 통합 자산 및 AS 관리 시스템")
   st.markdown(
       "설치 현황, **TL(제조사)·FNT(조달청) 이원화 일련번호**, 그리고 AS"
@@ -816,6 +798,7 @@ if check_password():
               df_mat_filtered,
               use_container_width=True,
               hide_index=False,
+              height=420,
               num_rows="dynamic",
               key="mat_editor_자재상태",
           )
@@ -897,6 +880,7 @@ if check_password():
             df_proc_filtered,
             use_container_width=True,
             hide_index=False,
+            height=420,
             num_rows="dynamic",
             column_config=build_column_config(df_proc_filtered),
             key=f"proc_editor_{selected_proc_item}",
@@ -997,6 +981,7 @@ if check_password():
             filtered_sheet_df,
             use_container_width=True,
             hide_index=False,
+            height=420,
             num_rows="dynamic",
             key=f"ed_{selected_sheet}",
         )
