@@ -325,7 +325,6 @@ def load_procurement_delivery_sheet(sheet_name: str) -> pd.DataFrame:
   for col in df.columns:
     df[col] = df[col].astype(str).map(clean_cell)
 
-  # 일반 숫자 순번 열(1, 2, 3...)은 제외 ('교환' 등 비숫자 구분값이 있으면 유지)
   drop_cols = []
   for col in df.columns:
     if col == "구분":
@@ -338,7 +337,6 @@ def load_procurement_delivery_sheet(sheet_name: str) -> pd.DataFrame:
   if drop_cols:
     df = df.drop(columns=drop_cols)
 
-  # 완전 빈 행 제거
   df = df[df.apply(lambda r: any(clean_cell(v) != "" for v in r), axis=1)]
 
   return set_index_from_one(df)
@@ -700,26 +698,22 @@ if check_password():
         " 이력을 공유문서와 실시간 동기화하여 관리합니다."
     )
 
-    PROCUREMENT_ITEMS = ["25인치", "32인치", "55인치", "셋톱박스"]
-    MATERIAL_SUBMENUS = ["자재상태"] + [
-        f"조달납품현황 - {item}" for item in PROCUREMENT_ITEMS
-    ]
-
+    # 2단계: 자산관리 하위 메뉴 (자재상태 / 조달납품현황)
     st.sidebar.markdown("---")
     st.sidebar.markdown("### 📂 자산관리")
-    selected_material_menu = st.sidebar.radio(
-        "하부 메뉴를 선택하세요:", MATERIAL_SUBMENUS
+    selected_asset_sub = st.sidebar.radio(
+        "하부 메뉴를 선택하세요:", ["자재상태", "조달납품현황"]
     )
 
-    col_title, col_btn = st.columns([4, 1])
-    with col_title:
-      st.subheader(f"📑 [자산관리 - {selected_material_menu}] 전체 데이터")
-    with col_btn:
-      if st.button("🔄 공유문서 새로고침", key="refresh_material_sheet"):
-        st.cache_data.clear()
-        st.rerun()
+    if selected_asset_sub == "자재상태":
+      col_title, col_btn = st.columns([4, 1])
+      with col_title:
+        st.subheader("📑 [자산관리 > 자재상태] 전체 데이터")
+      with col_btn:
+        if st.button("🔄 공유문서 새로고침", key="refresh_material_sheet"):
+          st.cache_data.clear()
+          st.rerun()
 
-    if selected_material_menu == "자재상태":
       df_sheet_mat = load_material_status_sheet("자재상태")
 
       conn = sqlite3.connect(DB_NAME)
@@ -761,10 +755,7 @@ if check_password():
           )
 
       tab1, tab2 = st.tabs(
-          [
-              f"📋 자재상태 목록 ({len(df_sheet_mat)}건)",
-              "➕ 자재 입출고/교체 신규 등록",
-          ]
+          [f"📋 자재상태 목록 ({len(df_sheet_mat)}건)", "➕ 자재 입출고/교체 신규 등록"]
       )
 
       with tab1:
@@ -836,14 +827,30 @@ if check_password():
             else:
               st.warning("⚠️ 건물명은 필수입니다.")
 
-    else:
-      target_item = selected_material_menu.replace("조달납품현황 - ", "").strip()
-      df_proc = load_procurement_delivery_sheet(target_item)
+    elif selected_asset_sub == "조달납품현황":
+      # 3단계: 조달납품현황 하위 메뉴 (25인치, 32인치, 55인치, 셋톱박스)
+      PROCUREMENT_ITEMS = ["25인치", "32인치", "55인치", "셋톱박스"]
+      st.sidebar.markdown("#### ↳ 조달납품현황 품목")
+      selected_proc_item = st.sidebar.radio(
+          "품목을 선택하세요:", PROCUREMENT_ITEMS, key="proc_item_radio"
+      )
+
+      col_title, col_btn = st.columns([4, 1])
+      with col_title:
+        st.subheader(
+            f"📑 [자산관리 > 조달납품현황 > {selected_proc_item}] 전체 데이터"
+        )
+      with col_btn:
+        if st.button("🔄 공유문서 새로고침", key="refresh_proc_sheet"):
+          st.cache_data.clear()
+          st.rerun()
+
+      df_proc = load_procurement_delivery_sheet(selected_proc_item)
 
       if not df_proc.empty:
         df_proc_filtered = render_top_row_filter(
             df_proc,
-            f"proc_{target_item}",
+            f"proc_{selected_proc_item}",
             allowed_cols=["발주처"],
         )
         st.data_editor(
@@ -851,13 +858,13 @@ if check_password():
             use_container_width=True,
             hide_index=False,
             num_rows="dynamic",
-            key=f"proc_editor_{target_item}",
+            key=f"proc_editor_{selected_proc_item}",
         )
       else:
         st.warning(
-            f"[조달납품현황 - {target_item}] 시트에서 데이터를 불러오지"
-            " 못했습니다. 공유문서 링크 권한('링크가 있는 모든 사용자 보기')을"
-            " 확인해주세요."
+            f"[자산관리 > 조달납품현황 > {selected_proc_item}] 시트에서"
+            " 데이터를 불러오지 못했습니다. 공유문서 링크 권한('링크가 있는"
+            " 모든 사용자 보기')을 확인해주세요."
         )
 
   # ==============================================================================
