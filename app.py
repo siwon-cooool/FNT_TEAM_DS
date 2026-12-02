@@ -14,8 +14,8 @@ st.set_page_config(
 INSTALL_SHEET_ID = "12-GkUyvORMFkPenI5OdGQnUbVZKHGDsp4g6zgKqapEg"
 
 
-def clean_header_text(text: str) -> str:
-  """헤더 문자열의 줄바꿈 및 다중 공백을 정규화합니다."""
+def clean_cell_text(text: str) -> str:
+  """문자열의 줄바꿈 및 다중 공백을 정규화합니다."""
   return re.sub(r"\s+", " ", str(text or "")).strip()
 
 
@@ -35,8 +35,8 @@ def drop_redundant_seq_columns(df: pd.DataFrame) -> pd.DataFrame:
   cols_to_drop = [
       col
       for col in df.columns
-      if clean_header_text(col) == "No."
-      or re.fullmatch(r"비고_\d+", clean_header_text(col))
+      if clean_cell_text(col) == "No."
+      or re.fullmatch(r"비고_\d+", clean_cell_text(col))
   ]
   if cols_to_drop:
     df = df.drop(columns=cols_to_drop)
@@ -44,7 +44,7 @@ def drop_redundant_seq_columns(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def sync_install_columns(df: pd.DataFrame) -> pd.DataFrame:
-  """공유문서에서 불러온 열과 동기화하여 '설치대수'와 '설치일자' 열을 확정합니다."""
+  """공유문서 실제 데이터와 동기화하여 '설치대수'와 '설치일자' 열을 확정하고 배치합니다."""
   if df is None:
     return set_index_from_one(pd.DataFrame(columns=["설치대수", "설치일자"]))
 
@@ -55,41 +55,60 @@ def sync_install_columns(df: pd.DataFrame) -> pd.DataFrame:
         out[req_col] = pd.Series(dtype="str")
     return set_index_from_one(out)
 
-  # 유사 열명(띄어쓰기/표기 차이) 탐색 및 동기화
-  count_source_cols = [
+  # 1) '설치대수' 동기화
+  count_sources = [
       c
       for c in out.columns
-      if clean_header_text(c) in ["설치대수", "설치 대수", "대수"]
+      if clean_cell_text(c) in ["설치대수", "설치 대수", "대수"]
   ]
   if "설치대수" not in out.columns:
     out["설치대수"] = ""
-  for sc in count_source_cols:
+  for sc in count_sources:
     if sc != "설치대수":
-      mask = out["설치대수"].astype(str).str.strip() == ""
-      out.loc[mask, "설치대수"] = out.loc[mask, sc].astype(str).str.strip()
+      empty_mask = out["설치대수"].astype(str).str.strip() == ""
+      out.loc[empty_mask, "설치대수"] = (
+          out.loc[empty_mask, sc].astype(str).str.strip()
+      )
       out = out.drop(columns=[sc])
 
-  date_source_cols = [
+  # 2) '설치일자' 동기화 ('설치일', '설치 일자', '설치 일' 값 반영)
+  date_sources = [
       c
       for c in out.columns
-      if clean_header_text(c) in ["설치일자", "설치일", "설치 일자", "설치 일"]
+      if clean_cell_text(c) in ["설치일자", "설치일", "설치 일자", "설치 일"]
   ]
   if "설치일자" not in out.columns:
     out["설치일자"] = ""
-  for dc in date_source_cols:
+  for dc in date_sources:
     if dc != "설치일자":
-      mask = out["설치일자"].astype(str).str.strip() == ""
-      out.loc[mask, "설치일자"] = out.loc[mask, dc].astype(str).str.strip()
-      # 원본에 '설치일' 열이 있었더라도 '설치일자'로 통합 동기화
-      if clean_header_text(dc) == "설치일":
-        out = out.drop(columns=[dc])
+      empty_mask = out["설치일자"].astype(str).str.strip() == ""
+      out.loc[empty_mask, "설치일자"] = (
+          out.loc[empty_mask, dc].astype(str).str.strip()
+      )
+      out = out.drop(columns=[dc])
+
+  # 3) '설치대수'와 '설치일자'를 앞쪽 주요 열 근처에 배치하여 즉시 확인 가능하게 정렬
+  cols = list(out.columns)
+  for target in ["설치일자", "설치대수"]:
+    if target in cols:
+      cols.remove(target)
+
+  insert_pos = 0
+  for anchor in ["지역2", "지역1", "건물명"]:
+    if anchor in cols:
+      insert_pos = cols.index(anchor) + 1
+      break
+
+  cols.insert(insert_pos, "설치대수")
+  cols.insert(insert_pos + 1, "설치일자")
+  out = out[cols]
 
   return set_index_from_one(out)
 
 
-@st.cache_data(ttl=60)
+@st.cache_data(ttl=30)
 def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
-  """공유문서(설치현황)에서 특정 시트 이름의 전체 데이터를 동기화하여 읽어옵니다."""
+  """공유문서(설치현황)에서 특정 시트 이름의 전체 데이터를 읽어와 동기화합니다."""
   encoded_name = urllib.parse.quote(sheet_name)
   url = f"https://docs.google.com/spreadsheets/d/{INSTALL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet={encoded_name}"
 
@@ -105,24 +124,25 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   # 실제 테이블 헤더 행 찾기
   header_idx = None
   for idx, row in raw_df.iterrows():
-    row_vals = [clean_header_text(v) for v in row.values]
+    row_vals = [clean_cell_text(v) for v in row.values]
     if "건물명" in row_vals and any(
         k in row_vals
-        for k in ["설치대수", "설치일", "설치일자", "지역1", "프로그램"]
+        for k in [
+            "설치대수",
+            "설치일",
+            "설치일자",
+            "설치 대수",
+            "설치 일자",
+            "지역1",
+            "프로그램",
+        ]
     ):
       header_idx = idx
       break
 
   if header_idx is None:
     for idx, row in raw_df.iterrows():
-      row_vals = [clean_header_text(v) for v in row.values]
-      if "건물명" in row_vals and "No." in row_vals:
-        header_idx = idx
-        break
-
-  if header_idx is None:
-    for idx, row in raw_df.iterrows():
-      row_vals = [clean_header_text(v) for v in row.values]
+      row_vals = [clean_cell_text(v) for v in row.values]
       if "건물명" in row_vals or "No." in row_vals:
         header_idx = idx
         break
@@ -130,22 +150,21 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   if header_idx is None:
     return sync_install_columns(pd.DataFrame())
 
-  # 병합 헤더 보완: 현재 헤더 행이 비어 있으면 바로 윗행/아랫행에서 열 이름 참조
   prev_row = (
-      [clean_header_text(c) for c in raw_df.iloc[header_idx - 1]]
+      [clean_cell_text(c) for c in raw_df.iloc[header_idx - 1]]
       if header_idx > 0
       else [""] * len(raw_df.columns)
   )
-  curr_row = [clean_header_text(c) for c in raw_df.iloc[header_idx]]
+  curr_row = [clean_cell_text(c) for c in raw_df.iloc[header_idx]]
   next_row = (
-      [clean_header_text(c) for c in raw_df.iloc[header_idx + 1]]
+      [clean_cell_text(c) for c in raw_df.iloc[header_idx + 1]]
       if header_idx + 1 < len(raw_df)
       else [""] * len(raw_df.columns)
   )
 
-  # 다음 행이 서브헤더(예: '설치일', '설치대수' 등)이고 현재 행이 상위 그룹명인 경우 판별
   has_sub_header_row = any(
-      k in next_row for k in ["설치대수", "설치일", "설치일자", "지역1", "건물명"]
+      k in next_row
+      for k in ["설치대수", "설치일", "설치일자", "지역1", "건물명"]
   ) and not any(k in curr_row for k in ["설치대수", "설치일", "설치일자"])
 
   data_start_idx = header_idx + 2 if has_sub_header_row else header_idx + 1
@@ -166,7 +185,7 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
       h_name = c_val if c_val != "" else p_val
 
     col_values = (
-        [str(v).strip() for v in data_rows.iloc[:, col_idx]]
+        [clean_cell_text(v) for v in data_rows.iloc[:, col_idx]]
         if not data_rows.empty
         else []
     )
@@ -193,20 +212,11 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   df.columns = final_headers
 
   for col in df.columns:
-    df[col] = df[col].astype(str).str.strip()
+    df[col] = df[col].astype(str).apply(clean_cell_text)
 
   if "건물명" in df.columns:
     df = df[df["건물명"] != ""]
-    df = df[~df["건물명"].isin(["합계", "총계", "소계"])]
-
-    if "No." in df.columns:
-      is_valid_no = df["No."].apply(
-          lambda x: bool(re.fullmatch(r"\d+", str(x).strip()))
-      )
-      if is_valid_no.any():
-        df = df[is_valid_no]
-      else:
-        df = df[~df["건물명"].str.fullmatch(r"\d+")]
+    df = df[~df["건물명"].isin(["합계", "총계", "소계", "계"])]
 
   df = drop_redundant_seq_columns(df)
   df = sync_install_columns(df)
@@ -633,7 +643,7 @@ if check_password():
             st.warning("⚠️ 건물명은 필수입니다.")
 
   # ==============================================================================
-  # [메뉴 4] 설치이력관리 (공유문서 실제 데이터 동기화)
+  # [메뉴 4] 설치이력관리 (공유문서 [설치대수], [설치일자] 동기화 및 정렬)
   # ==============================================================================
   elif menu == "🏢 설치이력관리":
     st.header("🏢 설치이력관리 (설치현황 공유문서 실시간 연동)")
@@ -690,8 +700,6 @@ if check_password():
           new_entry["설치대수"] = str(lrow.get("install_count", "")).strip()
         if "설치일자" in new_entry:
           new_entry["설치일자"] = str(lrow.get("install_date", "")).strip()
-        if "설치일" in new_entry:
-          new_entry["설치일"] = str(lrow.get("install_date", "")).strip()
         if "프로그램" in new_entry:
           new_entry["프로그램"] = str(lrow.get("program", "")).strip()
         if "version" in new_entry:
