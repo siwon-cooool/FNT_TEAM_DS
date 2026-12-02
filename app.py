@@ -13,6 +13,7 @@ st.set_page_config(
 # --- 2. 공유문서 연동 설정 ---
 INSTALL_SHEET_ID = "12-GkUyvORMFkPenI5OdGQnUbVZKHGDsp4g6zgKqapEg"
 MATERIAL_SHEET_ID = "1KTOuJoxxBIVM6rCL3PrQgkt7jwd4vK-kI7v4O-9aK0E"
+PROCUREMENT_SHEET_ID = "1HaSkhrMVXaxtRe7q7o__qq0dd1ggRwWGfL4iwLslcP4"
 MONITOR_SIZE_COL = '모니터 사이즈( " )'
 
 
@@ -33,8 +34,24 @@ def set_index_from_one(df: pd.DataFrame) -> pd.DataFrame:
   return out
 
 
+def is_general_row_number_series(series: pd.Series) -> bool:
+  """열 값이 일반 행의 연속 숫자 순번(1, 2, 3...)인지 판별합니다."""
+  non_empty = [clean_cell(v) for v in series if clean_cell(v) != ""]
+  if not non_empty:
+    return False
+  int_vals = []
+  for v in non_empty:
+    if re.fullmatch(r"\d+", v):
+      int_vals.append(int(v))
+    else:
+      return False
+  return int_vals[0] == 1 and all(
+      int_vals[i] >= int_vals[i - 1] for i in range(1, len(int_vals))
+  )
+
+
 def normalize_table(df: pd.DataFrame) -> pd.DataFrame:
-  """'비고_5' -> '설치대수', '비고_6'(및 '설치일'/'설치일자') -> '설치일자'로 매핑하고 '비고_1' 등 불필요 열을 제거합니다."""
+  """'비고_5' -> '설치대수', '비고_6'(및 '설치일'/'설치일자') -> '설치일자'로 매핑하고 불필요/순번 열을 제거합니다."""
   if df is None or df.empty:
     return set_index_from_one(df)
 
@@ -47,6 +64,8 @@ def normalize_table(df: pd.DataFrame) -> pd.DataFrame:
     c_nospace = c.replace(" ", "")
 
     if c in ["비고_1", "No."] or re.fullmatch(r"\d+", c):
+      drop_cols.append(col)
+    elif is_general_row_number_series(out[col]):
       drop_cols.append(col)
     elif c == "비고_5" or c_nospace in ["설치대수", "대수"]:
       rename_map[col] = "설치대수"
@@ -239,6 +258,92 @@ def load_material_status_sheet(
   return set_index_from_one(df)
 
 
+@st.cache_data(ttl=15)
+def load_procurement_delivery_sheet(sheet_name: str) -> pd.DataFrame:
+  """조달납품현황 공유문서의 품목 시트(25인치, 32인치, 55인치, 셋톱박스)를 읽어옵니다."""
+  encoded_name = urllib.parse.quote(sheet_name)
+  url = f"https://docs.google.com/spreadsheets/d/{PROCUREMENT_SHEET_ID}/gviz/tq?tqx=out:csv&sheet={encoded_name}"
+
+  try:
+    raw_df = pd.read_csv(url, header=None, dtype=str, keep_default_na=False)
+  except Exception as e:
+    st.error(
+        f"조달납품현황 시트를 불러오는 중 오류가 발생했습니다 ({sheet_name}): {e}"
+    )
+    return set_index_from_one(pd.DataFrame())
+
+  if raw_df.empty:
+    return set_index_from_one(pd.DataFrame())
+
+  header_idx = None
+  for idx, row in raw_df.iterrows():
+    vals = [clean_cell(v) for v in row.values]
+    if any(k in vals for k in ["물품식별번호", "발주처", "기존 일련번호"]):
+      header_idx = idx
+      break
+
+  if header_idx is None:
+    return set_index_from_one(pd.DataFrame())
+
+  headers = [clean_cell(c) for c in raw_df.iloc[header_idx]]
+  body = raw_df.iloc[header_idx + 1 :].copy()
+
+  last_valid_idx = -1
+  for i, h in enumerate(headers):
+    has_val = (
+        any(clean_cell(v) != "" for v in body.iloc[:, i])
+        if not body.empty
+        else False
+    )
+    if h != "" or has_val:
+      last_valid_idx = i
+
+  if last_valid_idx < 0:
+    return set_index_from_one(pd.DataFrame())
+
+  df = body.iloc[:, : last_valid_idx + 1].copy()
+  col_names = []
+  seen = {}
+
+  for i in range(last_valid_idx + 1):
+    h = headers[i] if i < len(headers) else ""
+    if h != "":
+      base_name = h
+    else:
+      base_name = "구분" if i == 0 else f"비고_{i + 1}"
+
+    if base_name in seen:
+      seen[base_name] += 1
+      final_name = f"{base_name}_{seen[base_name]}"
+    else:
+      seen[base_name] = 0
+      final_name = base_name
+    col_names.append(final_name)
+
+  df.columns = col_names
+
+  for col in df.columns:
+    df[col] = df[col].astype(str).map(clean_cell)
+
+  # 일반 숫자 순번 열(1, 2, 3...)은 제외 ('교환' 등 비숫자 구분값이 있으면 유지)
+  drop_cols = []
+  for col in df.columns:
+    if col == "구분":
+      non_empty = [clean_cell(v) for v in df[col] if clean_cell(v) != ""]
+      if not non_empty or all(re.fullmatch(r"\d+", v) for v in non_empty):
+        drop_cols.append(col)
+    elif is_general_row_number_series(df[col]):
+      drop_cols.append(col)
+
+  if drop_cols:
+    df = df.drop(columns=drop_cols)
+
+  # 완전 빈 행 제거
+  df = df[df.apply(lambda r: any(clean_cell(v) != "" for v in r), axis=1)]
+
+  return set_index_from_one(df)
+
+
 # --- 3. 로컬 데이터베이스 연결 및 초기 테이블 생성 ---
 DB_NAME = "equipment_management.db"
 
@@ -329,23 +434,33 @@ def check_password():
 
 
 def render_top_row_filter(
-    df: pd.DataFrame, key_prefix: str, exclude_cols=None
+    df: pd.DataFrame,
+    key_prefix: str,
+    exclude_cols=None,
+    allowed_cols=None,
 ) -> pd.DataFrame:
   """목록 상단 1행에 [열 선택] + [값 선택] 드롭다운을 배치하여 필터링합니다."""
   if df is None or df.empty:
     return set_index_from_one(df)
 
   df = set_index_from_one(df)
-  excluded_set = {clean_cell(c).replace(" ", "") for c in (exclude_cols or [])}
-  filterable_cols = []
-  for col in df.columns:
-    c_clean = clean_cell(col)
-    c_nospace = c_clean.replace(" ", "")
-    if c_nospace in excluded_set or (
-        "비고" in excluded_set and re.fullmatch(r"비고(_\d+)?", c_clean)
-    ):
-      continue
-    filterable_cols.append(col)
+
+  if allowed_cols is not None:
+    allowed_set = {clean_cell(c).replace(" ", "") for c in allowed_cols}
+    filterable_cols = [
+        col for col in df.columns if clean_cell(col).replace(" ", "") in allowed_set
+    ]
+  else:
+    excluded_set = {clean_cell(c).replace(" ", "") for c in (exclude_cols or [])}
+    filterable_cols = []
+    for col in df.columns:
+      c_clean = clean_cell(col)
+      c_nospace = c_clean.replace(" ", "")
+      if c_nospace in excluded_set or (
+          "비고" in excluded_set and re.fullmatch(r"비고(_\d+)?", c_clean)
+      ):
+        continue
+      filterable_cols.append(col)
 
   if not filterable_cols:
     return set_index_from_one(df)
@@ -579,13 +694,17 @@ if check_password():
   # [메뉴 3] 자산관리
   # ==============================================================================
   elif menu == "📦 자산관리":
-    st.header("📦 자산관리 (자재상태 및 일련번호 교체 원장)")
+    st.header("📦 자산관리 (자재상태 및 조달납품 일련번호 원장)")
     st.markdown(
         "제조사 S/N(`TL-...`)과 조달청 납품 S/N(`FNT-...`)의 입출고 및 교체"
-        " 이력을 `자재상태` 공유문서와 실시간 동기화하여 관리합니다."
+        " 이력을 공유문서와 실시간 동기화하여 관리합니다."
     )
 
-    MATERIAL_SUBMENUS = ["자재상태"]
+    PROCUREMENT_ITEMS = ["25인치", "32인치", "55인치", "셋톱박스"]
+    MATERIAL_SUBMENUS = ["자재상태"] + [
+        f"조달납품현황 - {item}" for item in PROCUREMENT_ITEMS
+    ]
+
     st.sidebar.markdown("---")
     st.sidebar.markdown("### 📂 자산관리")
     selected_material_menu = st.sidebar.radio(
@@ -600,121 +719,146 @@ if check_password():
         st.cache_data.clear()
         st.rerun()
 
-    df_sheet_mat = load_material_status_sheet("자재상태")
+    if selected_material_menu == "자재상태":
+      df_sheet_mat = load_material_status_sheet("자재상태")
 
-    conn = sqlite3.connect(DB_NAME)
-    df_local_mat = pd.read_sql(
-        "SELECT * FROM material_status ORDER BY inbound_date DESC, mat_id DESC",
-        conn,
-    ).fillna("")
-    conn.close()
+      conn = sqlite3.connect(DB_NAME)
+      df_local_mat = pd.read_sql(
+          "SELECT * FROM material_status ORDER BY inbound_date DESC, mat_id DESC",
+          conn,
+      ).fillna("")
+      conn.close()
 
-    if not df_local_mat.empty and not df_sheet_mat.empty:
-      local_rows = []
-      for _, lrow in df_local_mat.iterrows():
-        new_entry = {col: "" for col in df_sheet_mat.columns}
-        if "AS입고일" in new_entry:
-          new_entry["AS입고일"] = clean_cell(lrow.get("inbound_date", ""))
-        if "건물명" in new_entry:
-          new_entry["건물명"] = clean_cell(lrow.get("building_name", ""))
-        if "설치 위치" in new_entry:
-          new_entry["설치 위치"] = clean_cell(lrow.get("install_position", ""))
-        if MONITOR_SIZE_COL in new_entry:
-          new_entry[MONITOR_SIZE_COL] = clean_cell(
-              lrow.get("material_name", "")
+      if not df_local_mat.empty and not df_sheet_mat.empty:
+        local_rows = []
+        for _, lrow in df_local_mat.iterrows():
+          new_entry = {col: "" for col in df_sheet_mat.columns}
+          if "AS입고일" in new_entry:
+            new_entry["AS입고일"] = clean_cell(lrow.get("inbound_date", ""))
+          if "건물명" in new_entry:
+            new_entry["건물명"] = clean_cell(lrow.get("building_name", ""))
+          if "설치 위치" in new_entry:
+            new_entry["설치 위치"] = clean_cell(lrow.get("install_position", ""))
+          if MONITOR_SIZE_COL in new_entry:
+            new_entry[MONITOR_SIZE_COL] = clean_cell(
+                lrow.get("material_name", "")
+            )
+          if "교체전 일련번호" in new_entry:
+            new_entry["교체전 일련번호"] = clean_cell(lrow.get("old_sn", ""))
+          if "교체후 일련번호" in new_entry:
+            new_entry["교체후 일련번호"] = clean_cell(lrow.get("new_sn", ""))
+          if "증상" in new_entry:
+            new_entry["증상"] = clean_cell(lrow.get("symptom", ""))
+          if "비고" in new_entry:
+            new_entry["비고"] = clean_cell(lrow.get("notes", ""))
+          local_rows.append(new_entry)
+
+        if local_rows:
+          df_sheet_mat = set_index_from_one(
+              pd.concat(
+                  [pd.DataFrame(local_rows), df_sheet_mat], ignore_index=True
+              ).fillna("")
           )
-        if "교체전 일련번호" in new_entry:
-          new_entry["교체전 일련번호"] = clean_cell(lrow.get("old_sn", ""))
-        if "교체후 일련번호" in new_entry:
-          new_entry["교체후 일련번호"] = clean_cell(lrow.get("new_sn", ""))
-        if "증상" in new_entry:
-          new_entry["증상"] = clean_cell(lrow.get("symptom", ""))
-        if "비고" in new_entry:
-          new_entry["비고"] = clean_cell(lrow.get("notes", ""))
-        local_rows.append(new_entry)
 
-      if local_rows:
-        df_sheet_mat = set_index_from_one(
-            pd.concat(
-                [pd.DataFrame(local_rows), df_sheet_mat], ignore_index=True
-            ).fillna("")
-        )
+      tab1, tab2 = st.tabs(
+          [
+              f"📋 자재상태 목록 ({len(df_sheet_mat)}건)",
+              "➕ 자재 입출고/교체 신규 등록",
+          ]
+      )
 
-    tab1, tab2 = st.tabs(
-        [
-            f"📋 {selected_material_menu} 목록 ({len(df_sheet_mat)}건)",
-            "➕ 자재 입출고/교체 신규 등록",
-        ]
-    )
+      with tab1:
+        if not df_sheet_mat.empty:
+          df_mat_filtered = render_top_row_filter(
+              df_sheet_mat,
+              "mat_자재상태",
+              exclude_cols=[
+                  "AS입고일",
+                  "설치 위치",
+                  "교체전 일련번호",
+                  "교체후 일련번호",
+                  "비고",
+              ],
+          )
+          st.data_editor(
+              df_mat_filtered,
+              use_container_width=True,
+              hide_index=False,
+              num_rows="dynamic",
+              key="mat_editor_자재상태",
+          )
+        else:
+          st.warning(
+              "[자재상태] 시트에서 데이터를 불러오지 못했습니다. 공유문서"
+              " 링크 권한('링크가 있는 모든 사용자 보기')을 확인해주세요."
+          )
 
-    with tab1:
-      if not df_sheet_mat.empty:
-        df_mat_filtered = render_top_row_filter(
-            df_sheet_mat,
-            f"mat_{selected_material_menu}",
-            exclude_cols=[
-                "AS입고일",
-                "설치 위치",
-                "교체전 일련번호",
-                "교체후 일련번호",
-                "비고",
-            ],
+      with tab2:
+        st.subheader("➕ 자재상태 신규 등록")
+        with st.form("material_form"):
+          c1, c2 = st.columns(2)
+          with c1:
+            inbound_date = st.date_input("AS입고일", datetime.today())
+            m_building = st.text_input("건물명", placeholder="예: 서울숲에이원")
+            m_position = st.text_input("설치 위치", placeholder="예: B5층")
+            m_name = st.text_input(
+                MONITOR_SIZE_COL, placeholder="예: 34, 25, 셋탑"
+            )
+          with c2:
+            m_old_sn = st.text_input("교체전 일련번호", placeholder="예: TL-...")
+            m_new_sn = st.text_input("교체후 일련번호", placeholder="예: FNT-...")
+            m_symptom = st.text_input("증상", placeholder="예: 블랙스크린")
+            m_notes = st.text_input("비고", placeholder="특이사항")
+
+          if st.form_submit_button("자재상태 저장하기"):
+            if m_building:
+              conn = sqlite3.connect(DB_NAME)
+              cursor = conn.cursor()
+              cursor.execute(
+                  """
+                              INSERT INTO material_status (inbound_date, building_name, install_position, material_name, old_sn, new_sn, symptom, notes)
+                              VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                          """,
+                  (
+                      str(inbound_date),
+                      m_building,
+                      m_position,
+                      m_name,
+                      m_old_sn,
+                      m_new_sn,
+                      m_symptom,
+                      m_notes,
+                  ),
+              )
+              conn.commit()
+              conn.close()
+              st.success("✅ 실시간 저장되었습니다!")
+            else:
+              st.warning("⚠️ 건물명은 필수입니다.")
+
+    else:
+      target_item = selected_material_menu.replace("조달납품현황 - ", "").strip()
+      df_proc = load_procurement_delivery_sheet(target_item)
+
+      if not df_proc.empty:
+        df_proc_filtered = render_top_row_filter(
+            df_proc,
+            f"proc_{target_item}",
+            allowed_cols=["발주처"],
         )
         st.data_editor(
-            df_mat_filtered,
+            df_proc_filtered,
             use_container_width=True,
             hide_index=False,
             num_rows="dynamic",
-            key=f"mat_editor_{selected_material_menu}",
+            key=f"proc_editor_{target_item}",
         )
       else:
         st.warning(
-            "[자재상태] 시트에서 데이터를 불러오지 못했습니다. 공유문서"
-            " 링크 권한('링크가 있는 모든 사용자 보기')을 확인해주세요."
+            f"[조달납품현황 - {target_item}] 시트에서 데이터를 불러오지"
+            " 못했습니다. 공유문서 링크 권한('링크가 있는 모든 사용자 보기')을"
+            " 확인해주세요."
         )
-
-    with tab2:
-      st.subheader("➕ 자재상태 신규 등록")
-      with st.form("material_form"):
-        c1, c2 = st.columns(2)
-        with c1:
-          inbound_date = st.date_input("AS입고일", datetime.today())
-          m_building = st.text_input("건물명", placeholder="예: 서울숲에이원")
-          m_position = st.text_input("설치 위치", placeholder="예: B5층")
-          m_name = st.text_input(
-              MONITOR_SIZE_COL, placeholder="예: 34, 25, 셋탑"
-          )
-        with c2:
-          m_old_sn = st.text_input("교체전 일련번호", placeholder="예: TL-...")
-          m_new_sn = st.text_input("교체후 일련번호", placeholder="예: FNT-...")
-          m_symptom = st.text_input("증상", placeholder="예: 블랙스크린")
-          m_notes = st.text_input("비고", placeholder="특이사항")
-
-        if st.form_submit_button("자재상태 저장하기"):
-          if m_building:
-            conn = sqlite3.connect(DB_NAME)
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                            INSERT INTO material_status (inbound_date, building_name, install_position, material_name, old_sn, new_sn, symptom, notes)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                (
-                    str(inbound_date),
-                    m_building,
-                    m_position,
-                    m_name,
-                    m_old_sn,
-                    m_new_sn,
-                    m_symptom,
-                    m_notes,
-                ),
-            )
-            conn.commit()
-            conn.close()
-            st.success("✅ 실시간 저장되었습니다!")
-          else:
-            st.warning("⚠️ 건물명은 필수입니다.")
 
   # ==============================================================================
   # [메뉴 4] 설치이력관리
