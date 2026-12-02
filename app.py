@@ -28,23 +28,47 @@ def set_index_from_one(df: pd.DataFrame) -> pd.DataFrame:
   return out
 
 
-def drop_redundant_seq_columns(df: pd.DataFrame) -> pd.DataFrame:
-  """index 열 다음의 'No.' 또는 자동 생성된 '비고_숫자' 중복 순번/보조 열을 제거합니다."""
+def drop_unwanted_columns(df: pd.DataFrame) -> pd.DataFrame:
+  """중복 순번(No.), 자동 비고(비고_숫자), 불필요한 연도/숫자 열('2012' 등)을 제거합니다."""
   if df is None or df.empty:
     return df
-  cols_to_drop = [
-      col
-      for col in df.columns
-      if clean_cell_text(col) == "No."
-      or re.fullmatch(r"비고_\d+", clean_cell_text(col))
-  ]
+  allowed_exact = {
+      "No.",
+      "건물명",
+      "지역1",
+      "지역2",
+      "설치대수",
+      "설치일자",
+      "설치일",
+      "프로그램",
+      "version",
+      "E/V android",
+      "비고",
+      "게시판",
+      "미러",
+      "ARV(1.1.3)",
+      "ARV(1.1.4)",
+      "ARV(2.0.8)",
+      "ARV(2.0.10)",
+      "ARV(2.0.11)",
+      "아이비전",
+  }
+  cols_to_drop = []
+  for col in df.columns:
+    c_clean = clean_cell_text(col)
+    if c_clean == "No." or re.fullmatch(r"비고_\d+", c_clean):
+      cols_to_drop.append(col)
+    elif c_clean == "2012" or (
+        re.fullmatch(r"\d{4}", c_clean) and c_clean not in allowed_exact
+    ):
+      cols_to_drop.append(col)
   if cols_to_drop:
     df = df.drop(columns=cols_to_drop)
   return df
 
 
 def sync_install_columns(df: pd.DataFrame) -> pd.DataFrame:
-  """공유문서 실제 데이터와 동기화하여 '설치대수'와 '설치일자' 열을 확정하고 배치합니다."""
+  """공유문서 실제 셀 데이터와 동기화하여 '설치대수'와 '설치일자' 열을 확정하고 배치합니다."""
   if df is None:
     return set_index_from_one(pd.DataFrame(columns=["설치대수", "설치일자"]))
 
@@ -71,7 +95,7 @@ def sync_install_columns(df: pd.DataFrame) -> pd.DataFrame:
       )
       out = out.drop(columns=[sc])
 
-  # 2) '설치일자' 동기화 ('설치일', '설치 일자', '설치 일' 값 반영)
+  # 2) '설치일자' 동기화 ('설치일' 등 실제 날짜 열 값 반영)
   date_sources = [
       c
       for c in out.columns
@@ -87,7 +111,8 @@ def sync_install_columns(df: pd.DataFrame) -> pd.DataFrame:
       )
       out = out.drop(columns=[dc])
 
-  # 3) '설치대수'와 '설치일자'를 앞쪽 주요 열 근처에 배치하여 즉시 확인 가능하게 정렬
+  # 3) 불필요한 열 제거 후 '설치대수'와 '설치일자'를 앞쪽 주요 열 근처에 배치
+  out = drop_unwanted_columns(out)
   cols = list(out.columns)
   for target in ["설치일자", "설치대수"]:
     if target in cols:
@@ -121,21 +146,16 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   if raw_df.empty:
     return sync_install_columns(pd.DataFrame())
 
-  # 실제 테이블 헤더 행 찾기
+  # '건물명'이 포함된 실제 표 헤더 행을 정확히 탐색
   header_idx = None
   for idx, row in raw_df.iterrows():
     row_vals = [clean_cell_text(v) for v in row.values]
-    if "건물명" in row_vals and any(
-        k in row_vals
-        for k in [
-            "설치대수",
-            "설치일",
-            "설치일자",
-            "설치 대수",
-            "설치 일자",
-            "지역1",
-            "프로그램",
-        ]
+    if "건물명" in row_vals and (
+        "No." in row_vals
+        or any(
+            k in row_vals
+            for k in ["설치대수", "설치일", "설치일자", "지역1", "프로그램"]
+        )
     ):
       header_idx = idx
       break
@@ -143,47 +163,21 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   if header_idx is None:
     for idx, row in raw_df.iterrows():
       row_vals = [clean_cell_text(v) for v in row.values]
-      if "건물명" in row_vals or "No." in row_vals:
+      if "건물명" in row_vals:
         header_idx = idx
         break
 
   if header_idx is None:
     return sync_install_columns(pd.DataFrame())
 
-  prev_row = (
-      [clean_cell_text(c) for c in raw_df.iloc[header_idx - 1]]
-      if header_idx > 0
-      else [""] * len(raw_df.columns)
-  )
-  curr_row = [clean_cell_text(c) for c in raw_df.iloc[header_idx]]
-  next_row = (
-      [clean_cell_text(c) for c in raw_df.iloc[header_idx + 1]]
-      if header_idx + 1 < len(raw_df)
-      else [""] * len(raw_df.columns)
-  )
-
-  has_sub_header_row = any(
-      k in next_row
-      for k in ["설치대수", "설치일", "설치일자", "지역1", "건물명"]
-  ) and not any(k in curr_row for k in ["설치대수", "설치일", "설치일자"])
-
-  data_start_idx = header_idx + 2 if has_sub_header_row else header_idx + 1
-  data_rows = raw_df.iloc[data_start_idx:].copy()
+  header_vals = [clean_cell_text(c) for c in raw_df.iloc[header_idx]]
+  data_rows = raw_df.iloc[header_idx + 1 :].copy()
 
   valid_col_indices = []
   final_headers = []
   seen_headers = {}
 
-  for col_idx in range(len(curr_row)):
-    c_val = curr_row[col_idx]
-    p_val = prev_row[col_idx] if col_idx < len(prev_row) else ""
-    n_val = next_row[col_idx] if col_idx < len(next_row) else ""
-
-    if has_sub_header_row:
-      h_name = n_val if n_val != "" else c_val
-    else:
-      h_name = c_val if c_val != "" else p_val
-
+  for col_idx, h_name in enumerate(header_vals):
     col_values = (
         [clean_cell_text(v) for v in data_rows.iloc[:, col_idx]]
         if not data_rows.empty
@@ -217,8 +211,10 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   if "건물명" in df.columns:
     df = df[df["건물명"] != ""]
     df = df[~df["건물명"].isin(["합계", "총계", "소계", "계"])]
+    # 하단 요약 행(숫자만 있는 행) 제외
+    df = df[~df["건물명"].str.fullmatch(r"\d+")]
 
-  df = drop_redundant_seq_columns(df)
+  df = drop_unwanted_columns(df)
   df = sync_install_columns(df)
   return set_index_from_one(df)
 
@@ -317,7 +313,7 @@ def check_password():
 
 def render_top_row_filter(df: pd.DataFrame, key_prefix: str) -> pd.DataFrame:
   """목록 상단 1행에 [열 선택] + [값 선택] 드롭다운을 배치하여 필터링합니다."""
-  df = sync_install_columns(drop_redundant_seq_columns(df))
+  df = sync_install_columns(drop_unwanted_columns(df))
   if df.empty:
     return set_index_from_one(df)
 
@@ -588,7 +584,7 @@ if check_password():
                 ORDER BY inbound_date DESC, mat_id DESC
             """
       df_mat = sync_install_columns(
-          drop_redundant_seq_columns(pd.read_sql(query, conn).fillna(""))
+          drop_unwanted_columns(pd.read_sql(query, conn).fillna(""))
       )
       conn.close()
 
@@ -643,7 +639,7 @@ if check_password():
             st.warning("⚠️ 건물명은 필수입니다.")
 
   # ==============================================================================
-  # [메뉴 4] 설치이력관리 (공유문서 [설치대수], [설치일자] 동기화 및 정렬)
+  # [메뉴 4] 설치이력관리 (공유문서 [설치대수], [설치일자] 동기화 및 불필요 열 제거)
   # ==============================================================================
   elif menu == "🏢 설치이력관리":
     st.header("🏢 설치이력관리 (설치현황 공유문서 실시간 연동)")
@@ -675,7 +671,7 @@ if check_password():
         st.rerun()
 
     df_sheet = sync_install_columns(
-        drop_redundant_seq_columns(load_google_sheet_by_name(selected_sheet))
+        drop_unwanted_columns(load_google_sheet_by_name(selected_sheet))
     )
 
     conn = sqlite3.connect(DB_NAME)
@@ -712,7 +708,7 @@ if check_password():
 
       if local_rows:
         df_sheet = sync_install_columns(
-            drop_redundant_seq_columns(
+            drop_unwanted_columns(
                 set_index_from_one(
                     pd.concat(
                         [df_sheet, pd.DataFrame(local_rows)], ignore_index=True
@@ -721,7 +717,7 @@ if check_password():
             )
         )
 
-    df_sheet = sync_install_columns(drop_redundant_seq_columns(df_sheet))
+    df_sheet = sync_install_columns(drop_unwanted_columns(df_sheet))
 
     tab_list, tab_add = st.tabs(
         [f"📋 {selected_sheet} 목록 ({len(df_sheet)}건)", "➕ 신규 현장 추가"]
