@@ -12,6 +12,7 @@ st.set_page_config(
 
 # --- 2. 공유문서 연동 설정 ---
 INSTALL_SHEET_ID = "12-GkUyvORMFkPenI5OdGQnUbVZKHGDsp4g6zgKqapEg"
+MATERIAL_SHEET_ID = "1KTOuJoxxBIVM6rCL3PrQgkt7jwd4vK-kI7v4O-9aK0E"
 
 
 def clean_cell(val) -> str:
@@ -56,7 +57,6 @@ def normalize_table(df: pd.DataFrame) -> pd.DataFrame:
   if rename_map:
     out = out.rename(columns=rename_map)
 
-  # 동일 이름이 중복 생성된 경우 빈 칸만 채워 값 손실 없이 합치기
   for target_col in ["설치대수", "설치일자"]:
     dup_cols = [
         c
@@ -78,10 +78,12 @@ def normalize_table(df: pd.DataFrame) -> pd.DataFrame:
 
 
 @st.cache_data(ttl=15)
-def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
+def load_google_sheet_by_name(
+    sheet_name: str, spreadsheet_id: str = INSTALL_SHEET_ID
+) -> pd.DataFrame:
   """공유문서에서 지정된 시트의 표 데이터를 그대로 읽어옵니다."""
   encoded_name = urllib.parse.quote(sheet_name)
-  url = f"https://docs.google.com/spreadsheets/d/{INSTALL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet={encoded_name}"
+  url = f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}/gviz/tq?tqx=out:csv&sheet={encoded_name}"
 
   try:
     raw_df = pd.read_csv(url, header=None, dtype=str, keep_default_na=False)
@@ -142,6 +144,98 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
     df = df[~df["건물명"].str.fullmatch(r"\d+")]
 
   return normalize_table(df)
+
+
+@st.cache_data(ttl=15)
+def load_material_status_sheet(
+    sheet_name: str = "자재상태",
+) -> pd.DataFrame:
+  """AS일지 공유문서의 '자재상태' 시트(2행 병합 헤더 포함)를 읽어옵니다."""
+  encoded_name = urllib.parse.quote(sheet_name)
+  url = f"https://docs.google.com/spreadsheets/d/{MATERIAL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet={encoded_name}"
+
+  try:
+    raw_df = pd.read_csv(url, header=None, dtype=str, keep_default_na=False)
+  except Exception as e:
+    st.error(
+        f"자재상태 시트를 불러오는 중 오류가 발생했습니다 ({sheet_name}): {e}"
+    )
+    return set_index_from_one(pd.DataFrame())
+
+  if raw_df.empty:
+    return set_index_from_one(pd.DataFrame())
+
+  header_idx = None
+  for idx, row in raw_df.iterrows():
+    vals = [clean_cell(v) for v in row.values]
+    if "AS입고일" in vals and "건물명" in vals:
+      header_idx = idx
+      break
+
+  if header_idx is None:
+    return set_index_from_one(pd.DataFrame())
+
+  prev_row = (
+      [clean_cell(c) for c in raw_df.iloc[header_idx - 1]]
+      if header_idx > 0
+      else []
+  )
+  headers = [clean_cell(c) for c in raw_df.iloc[header_idx]]
+  body = raw_df.iloc[header_idx + 1 :].copy()
+
+  last_valid_idx = -1
+  for i, h in enumerate(headers):
+    has_val = (
+        any(clean_cell(v) != "" for v in body.iloc[:, i])
+        if not body.empty
+        else False
+    )
+    if h != "" or has_val:
+      last_valid_idx = i
+
+  if last_valid_idx < 0:
+    return set_index_from_one(pd.DataFrame())
+
+  df = body.iloc[:, : last_valid_idx + 1].copy()
+  col_names = []
+  seen = {}
+
+  for i in range(last_valid_idx + 1):
+    h = headers[i] if i < len(headers) else ""
+    upper_h = prev_row[i] if i < len(prev_row) else ""
+
+    if h == "일련번호":
+      if "교체전" in upper_h:
+        base_name = "교체전 일련번호"
+      elif "교체후" in upper_h:
+        base_name = "교체후 일련번호"
+      else:
+        base_name = "일련번호"
+    elif h != "":
+      base_name = h
+    else:
+      base_name = f"비고_{i + 1}"
+
+    if base_name in seen:
+      seen[base_name] += 1
+      final_name = f"{base_name}_{seen[base_name]}"
+    else:
+      seen[base_name] = 0
+      final_name = base_name
+    col_names.append(final_name)
+
+  df.columns = col_names
+
+  for col in df.columns:
+    df[col] = df[col].astype(str).map(clean_cell)
+
+  if "건물명" in df.columns and "AS입고일" in df.columns:
+    df = df[
+        ~((df["건물명"] == "") & (df["AS입고일"] == ""))
+    ]
+    df = df[~df["건물명"].isin(["합계", "총계", "소계", "계"])]
+
+  return set_index_from_one(df)
 
 
 # --- 3. 로컬 데이터베이스 연결 및 초기 테이블 생성 ---
@@ -237,10 +331,10 @@ def render_top_row_filter(
     df: pd.DataFrame, key_prefix: str, exclude_cols=None
 ) -> pd.DataFrame:
   """목록 상단 1행에 [열 선택] + [값 선택] 드롭다운을 배치하여 필터링합니다."""
-  df = normalize_table(df)
-  if df.empty:
+  if df is None or df.empty:
     return set_index_from_one(df)
 
+  df = set_index_from_one(df)
   excluded_set = {clean_cell(c).replace(" ", "") for c in (exclude_cols or [])}
   filterable_cols = []
   for col in df.columns:
@@ -331,17 +425,19 @@ if check_password():
 
     conn = sqlite3.connect(DB_NAME)
     df_logs = pd.read_sql("SELECT * FROM maintenance_logs", conn)
-    df_mat = pd.read_sql("SELECT * FROM material_status", conn)
+    df_mat_local = pd.read_sql("SELECT * FROM material_status", conn)
     conn.close()
 
     df_office = load_google_sheet_by_name("오피스보드설치현황")
     df_build = load_google_sheet_by_name("구축설치현황")
     df_procure = load_google_sheet_by_name("조달설치")
     df_ari = load_google_sheet_by_name("ARI설치현황")
+    df_mat_sheet = load_material_status_sheet("자재상태")
 
     total_sites = (
         len(df_office) + len(df_build) + len(df_procure) + len(df_ari)
     )
+    total_mat_count = len(df_mat_sheet) + len(df_mat_local)
 
     col1, col2, col3, col4 = st.columns(4)
     with col1:
@@ -350,7 +446,9 @@ if check_password():
           value=f"{total_sites} 개소",
       )
     with col2:
-      st.metric(label="자재 교체/입고 건수", value=f"{len(df_mat)} 건")
+      st.metric(
+          label="자재상태 누적 건수", value=f"{total_mat_count} 건"
+      )
     with col3:
       st.metric(label="누적 AS 처리 건수", value=f"{len(df_logs)} 건")
     with col4:
@@ -372,14 +470,12 @@ if check_password():
         st.info("등록된 AS 이력이 없습니다.")
 
     with tab_b:
-      if not df_mat.empty:
-        df_mat_view = df_mat.sort_values(by="mat_id", ascending=False).head(15)
-        if "mat_id" in df_mat_view.columns:
-          df_mat_view = df_mat_view.drop(columns=["mat_id"])
+      if not df_mat_sheet.empty:
+        df_mat_view = set_index_from_one(df_mat_sheet.tail(15).iloc[::-1])
         df_mat_view = render_top_row_filter(df_mat_view, "dash_mat")
         st.dataframe(df_mat_view, use_container_width=True, hide_index=False)
       else:
-        st.info("등록된 자재 이력이 없습니다.")
+        st.info("자재상태 공유문서 데이터를 불러오지 못했습니다.")
 
   # ==============================================================================
   # [메뉴 2] 현장 AS 일지 등록
@@ -485,39 +581,86 @@ if check_password():
     st.header("📦 자산관리 (자재상태 및 일련번호 교체 원장)")
     st.markdown(
         "제조사 S/N(`TL-...`)과 조달청 납품 S/N(`FNT-...`)의 입출고 및 교체"
-        " 이력을 실시간 관리합니다."
+        " 이력을 `자재상태` 공유문서와 실시간 동기화하여 관리합니다."
     )
 
+    MATERIAL_SUBMENUS = ["자재상태"]
+    st.sidebar.markdown("---")
+    st.sidebar.markdown("### 📂 자산관리")
+    selected_material_menu = st.sidebar.radio(
+        "하부 메뉴를 선택하세요:", MATERIAL_SUBMENUS
+    )
+
+    col_title, col_btn = st.columns([4, 1])
+    with col_title:
+      st.subheader(f"📑 [자산관리 - {selected_material_menu}] 전체 데이터")
+    with col_btn:
+      if st.button("🔄 공유문서 새로고침", key="refresh_material_sheet"):
+        st.cache_data.clear()
+        st.rerun()
+
+    df_sheet_mat = load_material_status_sheet("자재상태")
+
+    conn = sqlite3.connect(DB_NAME)
+    df_local_mat = pd.read_sql(
+        "SELECT * FROM material_status ORDER BY inbound_date DESC, mat_id DESC",
+        conn,
+    ).fillna("")
+    conn.close()
+
+    if not df_local_mat.empty and not df_sheet_mat.empty:
+      local_rows = []
+      for _, lrow in df_local_mat.iterrows():
+        new_entry = {col: "" for col in df_sheet_mat.columns}
+        if "AS입고일" in new_entry:
+          new_entry["AS입고일"] = clean_cell(lrow.get("inbound_date", ""))
+        if "건물명" in new_entry:
+          new_entry["건물명"] = clean_cell(lrow.get("building_name", ""))
+        if "설치 위치" in new_entry:
+          new_entry["설치 위치"] = clean_cell(lrow.get("install_position", ""))
+        if "자재명" in new_entry:
+          new_entry["자재명"] = clean_cell(lrow.get("material_name", ""))
+        if "교체전 일련번호" in new_entry:
+          new_entry["교체전 일련번호"] = clean_cell(lrow.get("old_sn", ""))
+        if "교체후 일련번호" in new_entry:
+          new_entry["교체후 일련번호"] = clean_cell(lrow.get("new_sn", ""))
+        if "증상" in new_entry:
+          new_entry["증상"] = clean_cell(lrow.get("symptom", ""))
+        if "비고" in new_entry:
+          new_entry["비고"] = clean_cell(lrow.get("notes", ""))
+        local_rows.append(new_entry)
+
+      if local_rows:
+        df_sheet_mat = set_index_from_one(
+            pd.concat(
+                [pd.DataFrame(local_rows), df_sheet_mat], ignore_index=True
+            ).fillna("")
+        )
+
     tab1, tab2 = st.tabs(
-        ["📋 자재상태 전체 조회 및 편집", "➕ 자재 입출고/교체 신규 등록"]
+        [
+            f"📋 {selected_material_menu} 목록 ({len(df_sheet_mat)}건)",
+            "➕ 자재 입출고/교체 신규 등록",
+        ]
     )
 
     with tab1:
-      conn = sqlite3.connect(DB_NAME)
-      query = """
-                SELECT 
-                    inbound_date AS "AS입고일",
-                    building_name AS "건물명",
-                    install_position AS "설치 위치",
-                    material_name AS "자재명",
-                    old_sn AS "교체전 일련번호",
-                    new_sn AS "교체후 일련번호",
-                    symptom AS "증상",
-                    notes AS "비고"
-                FROM material_status
-                ORDER BY inbound_date DESC, mat_id DESC
-            """
-      df_mat = normalize_table(pd.read_sql(query, conn).fillna(""))
-      conn.close()
-
-      df_mat_filtered = render_top_row_filter(df_mat, "mat_top_filter")
-      st.data_editor(
-          df_mat_filtered,
-          use_container_width=True,
-          hide_index=False,
-          num_rows="dynamic",
-          key="mat_editor",
-      )
+      if not df_sheet_mat.empty:
+        df_mat_filtered = render_top_row_filter(
+            df_sheet_mat, f"mat_{selected_material_menu}"
+        )
+        st.data_editor(
+            df_mat_filtered,
+            use_container_width=True,
+            hide_index=False,
+            num_rows="dynamic",
+            key=f"mat_editor_{selected_material_menu}",
+        )
+      else:
+        st.warning(
+            "[자재상태] 시트에서 데이터를 불러오지 못했습니다. 공유문서"
+            " 링크 권한('링크가 있는 모든 사용자 보기')을 확인해주세요."
+        )
 
     with tab2:
       st.subheader("➕ 자재상태 신규 등록")
@@ -586,11 +729,11 @@ if check_password():
     with col_title:
       st.subheader(f"📑 [설치이력관리 - {selected_sheet}] 전체 데이터")
     with col_btn:
-      if st.button("🔄 공유문서 새로고침"):
+      if st.button("🔄 공유문서 새로고침", key="refresh_install_sheet"):
         st.cache_data.clear()
         st.rerun()
 
-    df_sheet = load_google_sheet_by_name(selected_sheet)
+    df_sheet = load_google_sheet_by_name(selected_sheet, INSTALL_SHEET_ID)
 
     conn = sqlite3.connect(DB_NAME)
     df_local = pd.read_sql(
