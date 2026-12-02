@@ -27,7 +27,7 @@ def set_index_from_one(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def normalize_table(df: pd.DataFrame) -> pd.DataFrame:
-  """열 상단 제목을 '설치일자'로 통일하고, 불필요한 열(No., 비고_숫자, 숫자만 있는 열)을 제거합니다."""
+  """열 제목 '설치일'을 '설치일자'로 맞추고, 불필요한 열(No., 비고_숫자, 숫자만 있는 열)을 제거합니다."""
   if df is None or df.empty:
     return set_index_from_one(df)
 
@@ -37,10 +37,9 @@ def normalize_table(df: pd.DataFrame) -> pd.DataFrame:
 
   for col in out.columns:
     c = clean_text(col)
-    c_nospace = c.replace(" ", "")
     if c == "No." or re.fullmatch(r"비고_\d+", c) or re.fullmatch(r"\d+", c):
       drop_cols.append(col)
-    elif c_nospace in ["설치일", "설치일자"] and col != "설치일자":
+    elif c.replace(" ", "") in ["설치일", "설치일자"] and col != "설치일자":
       rename_map[col] = "설치일자"
 
   if drop_cols:
@@ -48,25 +47,15 @@ def normalize_table(df: pd.DataFrame) -> pd.DataFrame:
   if rename_map:
     out = out.rename(columns=rename_map)
 
-  # '설치일자' 열이 중복으로 생긴 경우 첫 번째 '설치일자'로 값만 합치고 중복 열 제거
-  if list(out.columns).count("설치일자") > 1:
-    date_cols = [c for c in out.columns if c == "설치일자"]
-    base = out[date_cols[0]].astype(str)
-    for extra in date_cols[1:]:
-      extra_vals = out[extra].astype(str)
-      base = base.where(base.str.strip() != "", extra_vals)
-    out = out.drop(columns=date_cols)
-    out["설치일자"] = base
-
   for col in out.columns:
     out[col] = out[col].astype(str).apply(clean_text)
 
   return set_index_from_one(out)
 
 
-@st.cache_data(ttl=30)
+@st.cache_data(ttl=15)
 def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
-  """공유문서에서 지정된 시트의 표 데이터를 그대로 읽어옵니다."""
+  """공유문서에서 지정된 시트의 데이터를 그대로 읽어옵니다."""
   encoded_name = urllib.parse.quote(sheet_name)
   url = f"https://docs.google.com/spreadsheets/d/{INSTALL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet={encoded_name}"
 
@@ -83,22 +72,9 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   header_idx = None
   for idx, row in raw_df.iterrows():
     vals = [clean_text(v) for v in row.values]
-    if "건물명" in vals and (
-        "No." in vals
-        or any(
-            v.replace(" ", "") in ["설치대수", "설치일", "설치일자", "지역1"]
-            for v in vals
-        )
-    ):
+    if "건물명" in vals:
       header_idx = idx
       break
-
-  if header_idx is None:
-    for idx, row in raw_df.iterrows():
-      vals = [clean_text(v) for v in row.values]
-      if "건물명" in vals:
-        header_idx = idx
-        break
 
   if header_idx is None:
     return set_index_from_one(pd.DataFrame())
