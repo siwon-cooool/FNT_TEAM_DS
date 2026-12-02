@@ -15,18 +15,6 @@ st.set_page_config(
 # --- 2. 공유문서 연동 설정 ---
 INSTALL_SHEET_ID = "12-GkUyvORMFkPenI5OdGQnUbVZKHGDsp4g6zgKqapEg"
 
-SHEET_GID_MAP = {
-    "오피스보드설치현황": None,
-    "구축설치현황": None,
-    "조달설치": None,
-    "ARI설치현황": None,
-    "칩방식설치현황": None,
-    "타래커피설치현황": None,
-    "전통시장설치현황": None,
-    "식자재설치현황": None,
-    "프로그램교체일정": None,
-}
-
 
 def clean_cell_text(text: str) -> str:
   """문자열의 줄바꿈 및 다중 공백을 정규화합니다."""
@@ -52,7 +40,6 @@ def drop_unwanted_columns(df: pd.DataFrame) -> pd.DataFrame:
     if c_clean == "No." or re.fullmatch(r"비고_\d+", c_clean):
       cols_to_drop.append(col)
     elif re.fullmatch(r"\d+", c_clean):
-      # '2012' 등 연도/요약 숫자 열 제거
       cols_to_drop.append(col)
   if cols_to_drop:
     df = df.drop(columns=cols_to_drop)
@@ -87,7 +74,7 @@ def sync_install_columns(df: pd.DataFrame) -> pd.DataFrame:
       )
       out = out.drop(columns=[sc])
 
-  # 2) '설치일자' 동기화 ('오피스보드설치현황'의 '설치일' 및 기타 표기 값 반영)
+  # 2) '설치일자' 동기화 ('오피스보드설치현황'의 '설치일' 값 포함)
   date_sources = [
       c
       for c in out.columns
@@ -126,8 +113,14 @@ def sync_install_columns(df: pd.DataFrame) -> pd.DataFrame:
 
 def _fetch_csv_text(url: str) -> str:
   """URL에서 CSV 텍스트를 읽어옵니다."""
-  req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-  with urllib.request.urlopen(req, timeout=15) as resp:
+  req = urllib.request.Request(
+      url,
+      headers={
+          "User-Agent": "Mozilla/5.0",
+          "Cache-Control": "no-cache",
+      },
+  )
+  with urllib.request.urlopen(req, timeout=20) as resp:
     raw_bytes = resp.read()
   for enc in ("utf-8-sig", "utf-8", "cp949"):
     try:
@@ -137,13 +130,13 @@ def _fetch_csv_text(url: str) -> str:
   return raw_bytes.decode("utf-8", errors="replace")
 
 
-@st.cache_data(ttl=30)
+@st.cache_data(ttl=15)
 def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   """공유문서(설치현황)에서 특정 시트의 데이터를 읽어와 '설치대수'·'설치일자'를 동기화합니다."""
   encoded_name = urllib.parse.quote(sheet_name)
   candidate_urls = [
-      f"https://docs.google.com/spreadsheets/d/{INSTALL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet={encoded_name}",
       f"https://docs.google.com/spreadsheets/d/{INSTALL_SHEET_ID}/export?format=csv&sheet={encoded_name}",
+      f"https://docs.google.com/spreadsheets/d/{INSTALL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet={encoded_name}",
   ]
 
   raw_df = pd.DataFrame()
@@ -151,7 +144,7 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   for url in candidate_urls:
     try:
       csv_text = _fetch_csv_text(url)
-      if not csv_text or "<html" in csv_text.lower():
+      if not csv_text or "<html" in csv_text.lower() or "<!doctype html" in csv_text.lower():
         continue
       parsed = pd.read_csv(
           io.StringIO(csv_text),
@@ -174,7 +167,7 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
       )
     return sync_install_columns(pd.DataFrame())
 
-  # 실제 테이블 헤더 행 탐색 ('No.'와 '건물명'이 함께 있는 행 우선)
+  # 실제 표 머리글 행 탐색 ('No.'와 '건물명'이 함께 있는 행)
   header_idx = None
   for idx, row in raw_df.iterrows():
     row_vals = [clean_cell_text(v) for v in row.values]
@@ -236,7 +229,6 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   if "건물명" in df.columns:
     df = df[df["건물명"] != ""]
     df = df[~df["건물명"].isin(["합계", "총계", "소계", "계"])]
-    # 하단 요약 행(건물명 칸에 총계 숫자만 있는 행) 제외
     df = df[~df["건물명"].str.fullmatch(r"\d+")]
 
   df = sync_install_columns(df)
@@ -771,45 +763,4 @@ if check_password():
       with st.form(f"f_{selected_sheet}"):
         c1, c2, c3 = st.columns(3)
         with c1:
-          i_b = st.text_input("건물명", placeholder="건물명 입력")
-          i_r1 = st.text_input("지역1", placeholder="시/도 (예: 서울)")
-          i_r2 = st.text_input("지역2", placeholder="구/군 (예: 강남구)")
-        with c2:
-          i_c = st.text_input("설치대수", value="1")
-          i_d = st.text_input("설치일자", placeholder="예: 2026. 11. 18")
-          i_p = st.text_input("프로그램", placeholder="예: ARV, I-Vision")
-        with c3:
-          i_v = st.text_input("version", placeholder="예: 2.0.11")
-          i_a = st.text_input("E/V android", placeholder="예: 5.0, 7.0")
-
-        i_n = st.text_area("비고", placeholder="상세 내용 입력")
-
-        if st.form_submit_button("저장하기"):
-          if i_b.strip():
-            conn = sqlite3.connect(DB_NAME)
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                            INSERT INTO installation_local_additions (
-                                category, building_name, region_1, region_2, install_count,
-                                install_date, program, version, ev_android, notes
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                (
-                    selected_sheet,
-                    i_b.strip(),
-                    i_r1.strip(),
-                    i_r2.strip(),
-                    i_c.strip(),
-                    i_d.strip(),
-                    i_p.strip(),
-                    i_v.strip(),
-                    i_a.strip(),
-                    i_n.strip(),
-                ),
-            )
-            conn.commit()
-            conn.close()
-            st.success("✅ 추가되었습니다! 목록 탭에서 바로 확인됩니다.")
-          else:
-            st.warning("⚠️ 건물명은 필수 입력 항목입니다.")
+          i_b = st.
