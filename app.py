@@ -19,8 +19,30 @@ FNT_SERIAL_COL = "F&T 일련번호"
 FNT_SERIAL_GUIDE = "[인치/0/생산년도/월/순번]"
 
 
+def estimate_notes_column_width(
+    series: pd.Series,
+    header_label: str,
+    min_width: int = 180,
+    max_width: int = 650,
+) -> int:
+  """비고 열의 가장 긴 텍스트에 맞춰 픽셀 너비를 계산합니다."""
+  candidates = [str(header_label or "")]
+  if series is not None and not series.empty:
+    for val in series.dropna():
+      s = str(val).strip()
+      if s and s.lower() != "nan":
+        # 줄바꿈이 있는 경우 가장 긴 줄 기준으로 측정
+        longest_line = max((len(line) for line in s.splitlines()), default=0)
+        candidates.append("가" * longest_line)
+
+  max_visual_len = max((len(c) for c in candidates), default=0)
+  # 한글/공백/기호 혼재 텍스트 기준 넉넉한 픽셀 환산
+  estimated = int(max_visual_len * 14 + 60)
+  return max(min_width, min(max_width, estimated))
+
+
 def build_column_config(df: pd.DataFrame) -> dict:
-  """표 열 설정을 구성합니다. 'F&T 일련번호'는 마우스오버 시 작성가이드 팝업을 표시하고 주요 열 너비를 확보해 좌우 스크롤을 원활히 합니다."""
+  """표 열 설정을 구성합니다. 'F&T 일련번호'는 마우스오버 가이드 팝업을 표시하고, 비고란은 최대 길이에 맞춰 너비를 조절합니다."""
   config = {}
   if df is None or df.empty:
     return config
@@ -36,25 +58,26 @@ def build_column_config(df: pd.DataFrame) -> dict:
       "조달청 접수번호": 150,
       "증상": 160,
       "처리내용": 180,
-      "비고": 220,
   }
 
   for col in df.columns:
+    c_clean = clean_cell(col)
     if col == FNT_SERIAL_COL or "F&T 일련번호" in col or "FNT 일련번호" in col:
       config[col] = st.column_config.TextColumn(
           FNT_SERIAL_COL,
           help=FNT_SERIAL_GUIDE,
           width=210,
       )
+    elif c_clean == "비고" or re.fullmatch(r"비고(_\d+)?", c_clean):
+      notes_width = estimate_notes_column_width(df[col], col)
+      config[col] = st.column_config.TextColumn(
+          col,
+          width=notes_width,
+      )
     elif col in wide_cols:
       config[col] = st.column_config.TextColumn(
           col,
           width=wide_cols[col],
-      )
-    elif re.fullmatch(r"비고(_\d+)?", clean_cell(col)):
-      config[col] = st.column_config.TextColumn(
-          col,
-          width=180,
       )
   return config
 
