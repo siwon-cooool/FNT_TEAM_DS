@@ -565,4 +565,254 @@ if check_password():
                     str(work_date),
                     building_name,
                     install_position,
-                    monitor_
+                    monitor_size.replace('"', ""),
+                    old_sn,
+                    new_sn,
+                    symptom,
+                    notes,
+                ),
+            )
+
+          conn.commit()
+          conn.close()
+          st.success(
+              f"✅ [{building_name}] AS 일지가 실시간 저장되었습니다!"
+          )
+        else:
+          st.warning("⚠️ 건물명, 증상, 처리내용은 필수 입력 항목입니다.")
+
+  # ==============================================================================
+  # [메뉴 3] 자산관리
+  # ==============================================================================
+  elif menu == "📦 자산관리":
+    st.header("📦 자산관리 (자재상태 및 일련번호 교체 원장)")
+    st.markdown(
+        "제조사 S/N(`TL-...`)과 조달청 납품 S/N(`FNT-...`)의 입출고 및 교체"
+        " 이력을 실시간 관리합니다."
+    )
+
+    tab1, tab2 = st.tabs(["📋 자재상태 전체 조회 및 편집", "➕ 자재 입출고/교체 신규 등록"])
+
+    with tab1:
+      conn = sqlite3.connect(DB_NAME)
+      query = """
+                SELECT 
+                    inbound_date AS "AS입고일",
+                    building_name AS "건물명",
+                    install_position AS "설치 위치",
+                    material_name AS "자재명",
+                    old_sn AS "교체전 일련번호",
+                    new_sn AS "교체후 일련번호",
+                    symptom AS "증상",
+                    notes AS "비고"
+                FROM material_status
+                ORDER BY inbound_date DESC, mat_id DESC
+            """
+      df_mat = drop_unwanted_columns(pd.read_sql(query, conn).fillna(""))
+      conn.close()
+
+      df_mat_filtered = render_top_row_filter(df_mat, "mat_top_filter")
+      st.data_editor(
+          df_mat_filtered,
+          use_container_width=True,
+          hide_index=False,
+          num_rows="dynamic",
+          key="mat_editor",
+      )
+
+    with tab2:
+      st.subheader("➕ 자재상태 신규 등록")
+      with st.form("material_form"):
+        c1, c2 = st.columns(2)
+        with c1:
+          inbound_date = st.date_input("AS입고일", datetime.today())
+          m_building = st.text_input("건물명", placeholder="예: 서울숲에이원")
+          m_position = st.text_input("설치 위치", placeholder="예: B5층")
+          m_name = st.text_input("자재명", placeholder="예: 34, 25, 셋탑")
+        with c2:
+          m_old_sn = st.text_input("교체전 일련번호", placeholder="예: TL-...")
+          m_new_sn = st.text_input("교체후 일련번호", placeholder="예: FNT-...")
+          m_symptom = st.text_input("증상", placeholder="예: 블랙스크린")
+          m_notes = st.text_input("비고", placeholder="특이사항")
+
+        if st.form_submit_button("자재상태 저장하기"):
+          if m_building:
+            conn = sqlite3.connect(DB_NAME)
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                            INSERT INTO material_status (inbound_date, building_name, install_position, material_name, old_sn, new_sn, symptom, notes)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                (
+                    str(inbound_date),
+                    m_building,
+                    m_position,
+                    m_name,
+                    m_old_sn,
+                    m_new_sn,
+                    m_symptom,
+                    m_notes,
+                ),
+            )
+            conn.commit()
+            conn.close()
+            st.success("✅ 실시간 저장되었습니다!")
+          else:
+            st.warning("⚠️ 건물명은 필수입니다.")
+
+  # ==============================================================================
+  # [메뉴 4] 설치이력관리 (하부 시트별 독립 동기화 + '오피스보드설치현황' 보완)
+  # ==============================================================================
+  elif menu == "🏢 설치이력관리":
+    st.header("🏢 설치이력관리 (설치현황 공유문서 실시간 연동)")
+
+    SHEET_MENUS = [
+        "오피스보드설치현황",
+        "구축설치현황",
+        "조달설치",
+        "ARI설치현황",
+        "칩방식설치현황",
+        "타래커피설치현황",
+        "전통시장설치현황",
+        "식자재설치현황",
+        "프로그램교체일정",
+    ]
+
+    st.sidebar.markdown("---")
+    st.sidebar.markdown("### 📂 설치이력관리")
+    selected_sheet = st.sidebar.radio(
+        "하부 시트를 선택하세요:", SHEET_MENUS
+    )
+
+    col_title, col_btn = st.columns([4, 1])
+    with col_title:
+      st.subheader(f"📑 [설치이력관리 - {selected_sheet}] 전체 데이터")
+    with col_btn:
+      if st.button("🔄 공유문서 새로고침"):
+        st.cache_data.clear()
+        st.rerun()
+
+    df_sheet = sync_install_columns(
+        drop_unwanted_columns(load_google_sheet_by_name(selected_sheet)),
+        sheet_name=selected_sheet,
+    )
+
+    conn = sqlite3.connect(DB_NAME)
+    df_local = pd.read_sql(
+        "SELECT * FROM installation_local_additions WHERE category = ? AND TRIM(COALESCE(building_name, '')) != ''",
+        conn,
+        params=(selected_sheet,),
+    )
+    conn.close()
+
+    if not df_local.empty and not df_sheet.empty:
+      local_rows = []
+      for idx, lrow in df_local.iterrows():
+        new_entry = {col: "" for col in df_sheet.columns}
+        if "건물명" in new_entry:
+          new_entry["건물명"] = str(lrow.get("building_name", "")).strip()
+        if "지역1" in new_entry:
+          new_entry["지역1"] = str(lrow.get("region_1", "")).strip()
+        if "지역2" in new_entry:
+          new_entry["지역2"] = str(lrow.get("region_2", "")).strip()
+        if "설치대수" in new_entry:
+          new_entry["설치대수"] = str(lrow.get("install_count", "")).strip()
+        if "설치일자" in new_entry:
+          new_entry["설치일자"] = str(lrow.get("install_date", "")).strip()
+        if "프로그램" in new_entry:
+          new_entry["프로그램"] = str(lrow.get("program", "")).strip()
+        if "version" in new_entry:
+          new_entry["version"] = str(lrow.get("version", "")).strip()
+        if "E/V android" in new_entry:
+          new_entry["E/V android"] = str(lrow.get("ev_android", "")).strip()
+        if "비고" in new_entry:
+          new_entry["비고"] = str(lrow.get("notes", "")).strip()
+        local_rows.append(new_entry)
+
+      if local_rows:
+        df_sheet = sync_install_columns(
+            drop_unwanted_columns(
+                set_index_from_one(
+                    pd.concat(
+                        [df_sheet, pd.DataFrame(local_rows)], ignore_index=True
+                    ).fillna("")
+                )
+            ),
+            sheet_name=selected_sheet,
+        )
+
+    df_sheet = sync_install_columns(
+        drop_unwanted_columns(df_sheet), sheet_name=selected_sheet
+    )
+
+    tab_list, tab_add = st.tabs(
+        [f"📋 {selected_sheet} 목록 ({len(df_sheet)}건)", "➕ 신규 현장 추가"]
+    )
+
+    with tab_list:
+      if not df_sheet.empty:
+        filtered_sheet_df = render_top_row_filter(
+            df_sheet, f"inst_{selected_sheet}", sheet_name=selected_sheet
+        )
+        st.data_editor(
+            filtered_sheet_df,
+            use_container_width=True,
+            hide_index=False,
+            num_rows="dynamic",
+            key=f"ed_{selected_sheet}",
+        )
+      else:
+        st.warning(
+            f"[{selected_sheet}] 시트에서 데이터를 불러오지 못했습니다."
+            " 공유문서 링크 권한('링크가 있는 모든 사용자 보기')을"
+            " 확인해주세요."
+        )
+
+    with tab_add:
+      st.subheader(f"➕ [{selected_sheet}] 신규 현장 데이터 추가")
+      with st.form(f"f_{selected_sheet}"):
+        c1, c2, c3 = st.columns(3)
+        with c1:
+          i_b = st.text_input("건물명", placeholder="건물명 입력")
+          i_r1 = st.text_input("지역1", placeholder="시/도 (예: 서울)")
+          i_r2 = st.text_input("지역2", placeholder="구/군 (예: 강남구)")
+        with c2:
+          i_c = st.text_input("설치대수", value="1")
+          i_d = st.text_input("설치일자", placeholder="예: 2026. 11. 18")
+          i_p = st.text_input("프로그램", placeholder="예: ARV, I-Vision")
+        with c3:
+          i_v = st.text_input("version", placeholder="예: 2.0.11")
+          i_a = st.text_input("E/V android", placeholder="예: 5.0, 7.0")
+
+        i_n = st.text_area("비고", placeholder="상세 내용 입력")
+
+        if st.form_submit_button("저장하기"):
+          if i_b.strip():
+            conn = sqlite3.connect(DB_NAME)
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                            INSERT INTO installation_local_additions (
+                                category, building_name, region_1, region_2, install_count,
+                                install_date, program, version, ev_android, notes
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                (
+                    selected_sheet,
+                    i_b.strip(),
+                    i_r1.strip(),
+                    i_r2.strip(),
+                    i_c.strip(),
+                    i_d.strip(),
+                    i_p.strip(),
+                    i_v.strip(),
+                    i_a.strip(),
+                    i_n.strip(),
+                ),
+            )
+            conn.commit()
+            conn.close()
+            st.success("✅ 추가되었습니다! 목록 탭에서 바로 확인됩니다.")
+          else:
+            st.warning("⚠️ 건물명은 필수 입력 항목입니다.")
