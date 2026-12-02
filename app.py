@@ -20,15 +20,41 @@ FNT_SERIAL_GUIDE = "[인치/0/생산년도/월/순번]"
 
 
 def build_column_config(df: pd.DataFrame) -> dict:
-  """표 열 설정을 구성합니다. 'F&T 일련번호'는 마우스오버 시 작성가이드 팝업을 표시합니다."""
+  """표 열 설정을 구성합니다. 'F&T 일련번호'는 마우스오버 시 작성가이드 팝업을 표시하고 주요 열 너비를 확보해 좌우 스크롤을 원활히 합니다."""
   config = {}
   if df is None or df.empty:
     return config
+
+  wide_cols = {
+      "발주처": 240,
+      "건물명": 220,
+      "설치 위치": 150,
+      "제조년월": 120,
+      "기존 일련번호": 190,
+      "교체전 일련번호": 190,
+      "교체후 일련번호": 190,
+      "조달청 접수번호": 150,
+      "증상": 160,
+      "처리내용": 180,
+      "비고": 220,
+  }
+
   for col in df.columns:
     if col == FNT_SERIAL_COL or "F&T 일련번호" in col or "FNT 일련번호" in col:
       config[col] = st.column_config.TextColumn(
           FNT_SERIAL_COL,
           help=FNT_SERIAL_GUIDE,
+          width=210,
+      )
+    elif col in wide_cols:
+      config[col] = st.column_config.TextColumn(
+          col,
+          width=wide_cols[col],
+      )
+    elif re.fullmatch(r"비고(_\d+)?", clean_cell(col)):
+      config[col] = st.column_config.TextColumn(
+          col,
+          width=180,
       )
   return config
 
@@ -297,7 +323,10 @@ def load_procurement_delivery_sheet(sheet_name: str) -> pd.DataFrame:
   for idx, row in raw_df.iterrows():
     vals = [clean_cell(v) for v in row.values]
     if any(
-        any(k in v for k in ["물품식별번호", "발주처", "기존 일련번호", "F&T 일련번호"])
+        any(
+            k in v
+            for k in ["물품식별번호", "발주처", "기존 일련번호", "F&T 일련번호"]
+        )
         for v in vals
     ):
       header_idx = idx
@@ -603,7 +632,12 @@ if check_password():
         if "log_id" in df_logs_view.columns:
           df_logs_view = df_logs_view.drop(columns=["log_id"])
         df_logs_view = render_top_row_filter(df_logs_view, "dash_logs")
-        st.dataframe(df_logs_view, use_container_width=True, hide_index=False)
+        st.dataframe(
+            df_logs_view,
+            use_container_width=True,
+            hide_index=False,
+            column_config=build_column_config(df_logs_view),
+        )
       else:
         st.info("등록된 AS 이력이 없습니다.")
 
@@ -611,7 +645,12 @@ if check_password():
       if not df_mat_sheet.empty:
         df_mat_view = set_index_from_one(df_mat_sheet.tail(15).iloc[::-1])
         df_mat_view = render_top_row_filter(df_mat_view, "dash_mat")
-        st.dataframe(df_mat_view, use_container_width=True, hide_index=False)
+        st.dataframe(
+            df_mat_view,
+            use_container_width=True,
+            hide_index=False,
+            column_config=build_column_config(df_mat_view),
+        )
       else:
         st.info("자재상태 공유문서 데이터를 불러오지 못했습니다.")
 
@@ -800,6 +839,7 @@ if check_password():
               hide_index=False,
               height=420,
               num_rows="dynamic",
+              column_config=build_column_config(df_mat_filtered),
               key="mat_editor_자재상태",
           )
         else:
@@ -983,6 +1023,7 @@ if check_password():
             hide_index=False,
             height=420,
             num_rows="dynamic",
+            column_config=build_column_config(filtered_sheet_df),
             key=f"ed_{selected_sheet}",
         )
       else:
