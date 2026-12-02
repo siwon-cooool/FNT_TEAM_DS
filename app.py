@@ -32,54 +32,42 @@ def set_index_from_one(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def normalize_table(df: pd.DataFrame) -> pd.DataFrame:
-  """'설치일' / '설치일자' 열 제목을 '설치일자'로 통일하고, 값은 그대로 유지합니다."""
+  """'비고_5' -> '설치대수', '비고_6'(및 '설치일'/'설치일자') -> '설치일자'로 매핑하고 '비고_1' 등 불필요 열을 제거합니다."""
   if df is None or df.empty:
     return set_index_from_one(df)
 
   out = df.copy()
-  new_cols = []
-  seen = {}
+  rename_map = {}
+  drop_cols = []
 
   for col in out.columns:
     c = clean_cell(col)
     c_nospace = c.replace(" ", "")
-    if c_nospace in ["설치일", "설치일자"]:
-      target_name = "설치일자"
-    else:
-      target_name = c if c else "비고"
 
-    if target_name in seen:
-      seen[target_name] += 1
-      final_name = f"{target_name}_{seen[target_name]}"
-    else:
-      seen[target_name] = 0
-      final_name = target_name
-    new_cols.append(final_name)
-
-  out.columns = new_cols
-
-  # '설치일자_1' 등 중복으로 나뉜 설치일자 열이 있으면 비어 있는 값만 채워 병합
-  date_cols = [
-      c for c in out.columns if c == "설치일자" or c.startswith("설치일자_")
-  ]
-  if len(date_cols) > 1:
-    base = out[date_cols[0]].astype(str).map(clean_cell)
-    for extra in date_cols[1:]:
-      extra_vals = out[extra].astype(str).map(clean_cell)
-      base = base.where(base != "", extra_vals)
-    out = out.drop(columns=date_cols)
-    out["설치일자"] = base
-
-  # 불필요한 No. 열 및 숫자로만 된 헤더 열 제거 (설치대수, 설치일자는 보존)
-  drop_cols = []
-  for col in out.columns:
-    if col in ["설치대수", "설치일자"]:
-      continue
-    if col == "No." or re.fullmatch(r"\d+", col):
+    if c in ["비고_1", "No."] or re.fullmatch(r"\d+", c):
       drop_cols.append(col)
+    elif c == "비고_5" or c_nospace in ["설치대수", "대수"]:
+      rename_map[col] = "설치대수"
+    elif c == "비고_6" or c_nospace in ["설치일", "설치일자"]:
+      rename_map[col] = "설치일자"
 
   if drop_cols:
     out = out.drop(columns=drop_cols)
+  if rename_map:
+    out = out.rename(columns=rename_map)
+
+  # 동일 이름이 중복 생성된 경우 빈 칸만 채워 값 손실 없이 합치기
+  for target_col in ["설치대수", "설치일자"]:
+    dup_cols = [
+        c for c in out.columns if c == target_col or c.startswith(f"{target_col}_")
+    ]
+    if len(dup_cols) > 1:
+      base = out[dup_cols[0]].astype(str).map(clean_cell)
+      for extra in dup_cols[1:]:
+        extra_vals = out[extra].astype(str).map(clean_cell)
+        base = base.where(base != "", extra_vals)
+      out = out.drop(columns=dup_cols)
+      out[target_col] = base
 
   for col in out.columns:
     out[col] = out[col].astype(str).map(clean_cell)
@@ -89,7 +77,7 @@ def normalize_table(df: pd.DataFrame) -> pd.DataFrame:
 
 @st.cache_data(ttl=15)
 def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
-  """공유문서에서 지정된 시트의 표 머리글과 본문 데이터를 그대로 읽어옵니다."""
+  """공유문서에서 지정된 시트의 표 데이터를 그대로 읽어옵니다."""
   encoded_name = urllib.parse.quote(sheet_name)
   url = f"https://docs.google.com/spreadsheets/d/{INSTALL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet={encoded_name}"
 
@@ -102,25 +90,12 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   if raw_df.empty:
     return set_index_from_one(pd.DataFrame())
 
-  # '건물명'과 함께 '설치대수' 또는 '설치일/설치일자' 또는 '지역1'이 있는 실제 표 머리글 행 선택
   header_idx = None
   for idx, row in raw_df.iterrows():
     vals = [clean_cell(v) for v in row.values]
-    has_building = "건물명" in vals
-    has_expected = any(
-        v.replace(" ", "") in ["설치대수", "설치일", "설치일자", "지역1", "No."]
-        for v in vals
-    )
-    if has_building and has_expected:
+    if "건물명" in vals:
       header_idx = idx
       break
-
-  if header_idx is None:
-    for idx, row in raw_df.iterrows():
-      vals = [clean_cell(v) for v in row.values]
-      if "건물명" in vals:
-        header_idx = idx
-        break
 
   if header_idx is None:
     return set_index_from_one(pd.DataFrame())
@@ -128,7 +103,6 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   headers = [clean_cell(c) for c in raw_df.iloc[header_idx]]
   body = raw_df.iloc[header_idx + 1 :].copy()
 
-  # 마지막 빈 열(예: K열)을 제외하고 유효한 헤더 열만 유지
   last_valid_idx = -1
   for i, h in enumerate(headers):
     has_val = (
