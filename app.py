@@ -650,7 +650,15 @@ if check_password():
     with tab1:
       if not df_sheet_mat.empty:
         df_mat_filtered = render_top_row_filter(
-            df_sheet_mat, f"mat_{selected_material_menu}"
+            df_sheet_mat,
+            f"mat_{selected_material_menu}",
+            exclude_cols=[
+                "AS입고일",
+                "설치 위치",
+                "교체전 일련번호",
+                "교체후 일련번호",
+                "비고",
+            ],
         )
         st.data_editor(
             df_mat_filtered,
