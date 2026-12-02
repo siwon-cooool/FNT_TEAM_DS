@@ -68,7 +68,6 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   if raw_df.empty:
     return set_index_from_one(pd.DataFrame())
 
-  # '건물명'이 포함된 실제 표 머리글 행 찾기
   header_idx = None
   for idx, row in raw_df.iterrows():
     vals = [clean_text(v) for v in row.values]
@@ -567,6 +566,11 @@ if check_password():
         st.rerun()
 
     df_sheet = load_google_sheet_by_name(selected_sheet)
+
+    if selected_sheet == "오피스보드설치현황":
+      with st.expander("🔎 원본 데이터 진단 (열 이름 및 상위 10행 확인)"):
+        st.write("인식된 열 목록:", list(df_sheet.columns))
+        st.dataframe(df_sheet.head(10), use_container_width=True, hide_index=False)
 
     conn = sqlite3.connect(DB_NAME)
     df_local = pd.read_sql(
