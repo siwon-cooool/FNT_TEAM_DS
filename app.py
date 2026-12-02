@@ -59,7 +59,9 @@ def normalize_table(df: pd.DataFrame) -> pd.DataFrame:
   # 동일 이름이 중복 생성된 경우 빈 칸만 채워 값 손실 없이 합치기
   for target_col in ["설치대수", "설치일자"]:
     dup_cols = [
-        c for c in out.columns if c == target_col or c.startswith(f"{target_col}_")
+        c
+        for c in out.columns
+        if c == target_col or c.startswith(f"{target_col}_")
     ]
     if len(dup_cols) > 1:
       base = out[dup_cols[0]].astype(str).map(clean_cell)
@@ -231,13 +233,25 @@ def check_password():
     return True
 
 
-def render_top_row_filter(df: pd.DataFrame, key_prefix: str) -> pd.DataFrame:
+def render_top_row_filter(
+    df: pd.DataFrame, key_prefix: str, exclude_cols=None
+) -> pd.DataFrame:
   """목록 상단 1행에 [열 선택] + [값 선택] 드롭다운을 배치하여 필터링합니다."""
   df = normalize_table(df)
   if df.empty:
     return set_index_from_one(df)
 
-  filterable_cols = list(df.columns)
+  excluded_set = {clean_cell(c).replace(" ", "") for c in (exclude_cols or [])}
+  filterable_cols = []
+  for col in df.columns:
+    c_clean = clean_cell(col)
+    c_nospace = c_clean.replace(" ", "")
+    if c_nospace in excluded_set or (
+        "비고" in excluded_set and re.fullmatch(r"비고(_\d+)?", c_clean)
+    ):
+      continue
+    filterable_cols.append(col)
+
   if not filterable_cols:
     return set_index_from_one(df)
 
@@ -336,9 +350,7 @@ if check_password():
           value=f"{total_sites} 개소",
       )
     with col2:
-      st.metric(
-          label="자재 교체/입고 건수", value=f"{len(df_mat)} 건"
-      )
+      st.metric(label="자재 교체/입고 건수", value=f"{len(df_mat)} 건")
     with col3:
       st.metric(label="누적 AS 처리 건수", value=f"{len(df_logs)} 건")
     with col4:
@@ -355,9 +367,7 @@ if check_password():
         if "log_id" in df_logs_view.columns:
           df_logs_view = df_logs_view.drop(columns=["log_id"])
         df_logs_view = render_top_row_filter(df_logs_view, "dash_logs")
-        st.dataframe(
-            df_logs_view, use_container_width=True, hide_index=False
-        )
+        st.dataframe(df_logs_view, use_container_width=True, hide_index=False)
       else:
         st.info("등록된 AS 이력이 없습니다.")
 
@@ -367,9 +377,7 @@ if check_password():
         if "mat_id" in df_mat_view.columns:
           df_mat_view = df_mat_view.drop(columns=["mat_id"])
         df_mat_view = render_top_row_filter(df_mat_view, "dash_mat")
-        st.dataframe(
-            df_mat_view, use_container_width=True, hide_index=False
-        )
+        st.dataframe(df_mat_view, use_container_width=True, hide_index=False)
       else:
         st.info("등록된 자재 이력이 없습니다.")
 
@@ -387,24 +395,22 @@ if check_password():
       col1, col2 = st.columns(2)
       with col1:
         work_date = st.date_input("작업일", datetime.today())
-        building_name = st.text_input(
-            "건물명", placeholder="예: 문정역테라타워"
-        )
+        building_name = st.text_input("건물명", placeholder="예: 문정역테라타워")
         install_position = st.text_input(
             "설치 위치", placeholder="예: ev13, L층, B1"
         )
         monitor_size = st.selectbox(
-            "모니터( \" )",
+            '모니터( " )',
             [
-                "21.5\"",
-                "25\"",
-                "32\"",
-                "34\"",
-                "43\"",
-                "49\"",
-                "55\"",
-                "65\"",
-                "75\"",
+                '21.5"',
+                '25"',
+                '32"',
+                '34"',
+                '43"',
+                '49"',
+                '55"',
+                '65"',
+                '75"',
                 "셋탑/기타",
             ],
         )
@@ -468,9 +474,7 @@ if check_password():
 
           conn.commit()
           conn.close()
-          st.success(
-              f"✅ [{building_name}] AS 일지가 실시간 저장되었습니다!"
-          )
+          st.success(f"✅ [{building_name}] AS 일지가 실시간 저장되었습니다!")
         else:
           st.warning("⚠️ 건물명, 증상, 처리내용은 필수 입력 항목입니다.")
 
@@ -484,7 +488,9 @@ if check_password():
         " 이력을 실시간 관리합니다."
     )
 
-    tab1, tab2 = st.tabs(["📋 자재상태 전체 조회 및 편집", "➕ 자재 입출고/교체 신규 등록"])
+    tab1, tab2 = st.tabs(
+        ["📋 자재상태 전체 조회 및 편집", "➕ 자재 입출고/교체 신규 등록"]
+    )
 
     with tab1:
       conn = sqlite3.connect(DB_NAME)
@@ -574,9 +580,7 @@ if check_password():
 
     st.sidebar.markdown("---")
     st.sidebar.markdown("### 📂 설치이력관리")
-    selected_sheet = st.sidebar.radio(
-        "하부 시트를 선택하세요:", SHEET_MENUS
-    )
+    selected_sheet = st.sidebar.radio("하부 시트를 선택하세요:", SHEET_MENUS)
 
     col_title, col_btn = st.columns([4, 1])
     with col_title:
@@ -590,7 +594,8 @@ if check_password():
 
     conn = sqlite3.connect(DB_NAME)
     df_local = pd.read_sql(
-        "SELECT * FROM installation_local_additions WHERE category = ? AND TRIM(COALESCE(building_name, '')) != ''",
+        "SELECT * FROM installation_local_additions WHERE category = ? AND"
+        " TRIM(COALESCE(building_name, '')) != ''",
         conn,
         params=(selected_sheet,),
     )
@@ -636,7 +641,9 @@ if check_password():
     with tab_list:
       if not df_sheet.empty:
         filtered_sheet_df = render_top_row_filter(
-            df_sheet, f"inst_{selected_sheet}"
+            df_sheet,
+            f"inst_{selected_sheet}",
+            exclude_cols=["설치대수", "설치일자", "프로그램", "비고"],
         )
         st.data_editor(
             filtered_sheet_df,
