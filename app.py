@@ -1,7 +1,9 @@
 from datetime import datetime
+import io
 import re
 import sqlite3
 import urllib.parse
+import urllib.request
 import pandas as pd
 import streamlit as st
 
@@ -12,6 +14,18 @@ st.set_page_config(
 
 # --- 2. 공유문서 연동 설정 ---
 INSTALL_SHEET_ID = "12-GkUyvORMFkPenI5OdGQnUbVZKHGDsp4g6zgKqapEg"
+
+SHEET_GID_MAP = {
+    "오피스보드설치현황": None,
+    "구축설치현황": None,
+    "조달설치": None,
+    "ARI설치현황": None,
+    "칩방식설치현황": None,
+    "타래커피설치현황": None,
+    "전통시장설치현황": None,
+    "식자재설치현황": None,
+    "프로그램교체일정": None,
+}
 
 
 def clean_cell_text(text: str) -> str:
@@ -29,38 +43,16 @@ def set_index_from_one(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def drop_unwanted_columns(df: pd.DataFrame) -> pd.DataFrame:
-  """중복 순번(No.), 자동 비고(비고_숫자), 불필요한 연도/숫자 열('2012' 등)을 제거합니다."""
+  """중복 순번(No.), 자동 비고(비고_숫자), '2012' 같은 불필요 숫자 열을 제거합니다."""
   if df is None or df.empty:
     return df
-  allowed_exact = {
-      "No.",
-      "건물명",
-      "지역1",
-      "지역2",
-      "설치대수",
-      "설치일자",
-      "설치일",
-      "프로그램",
-      "version",
-      "E/V android",
-      "비고",
-      "게시판",
-      "미러",
-      "ARV(1.1.3)",
-      "ARV(1.1.4)",
-      "ARV(2.0.8)",
-      "ARV(2.0.10)",
-      "ARV(2.0.11)",
-      "아이비전",
-  }
   cols_to_drop = []
   for col in df.columns:
     c_clean = clean_cell_text(col)
     if c_clean == "No." or re.fullmatch(r"비고_\d+", c_clean):
       cols_to_drop.append(col)
-    elif c_clean == "2012" or (
-        re.fullmatch(r"\d{4}", c_clean) and c_clean not in allowed_exact
-    ):
+    elif re.fullmatch(r"\d+", c_clean):
+      # '2012' 등 연도/요약 숫자 열 제거
       cols_to_drop.append(col)
   if cols_to_drop:
     df = df.drop(columns=cols_to_drop)
@@ -72,7 +64,7 @@ def sync_install_columns(df: pd.DataFrame) -> pd.DataFrame:
   if df is None:
     return set_index_from_one(pd.DataFrame(columns=["설치대수", "설치일자"]))
 
-  out = df.copy()
+  out = drop_unwanted_columns(df.copy())
   if out.empty:
     for req_col in ["설치대수", "설치일자"]:
       if req_col not in out.columns:
@@ -95,7 +87,7 @@ def sync_install_columns(df: pd.DataFrame) -> pd.DataFrame:
       )
       out = out.drop(columns=[sc])
 
-  # 2) '설치일자' 동기화 ('설치일' 등 실제 날짜 열 값 반영)
+  # 2) '설치일자' 동기화 ('오피스보드설치현황'의 '설치일' 및 기타 표기 값 반영)
   date_sources = [
       c
       for c in out.columns
@@ -111,8 +103,9 @@ def sync_install_columns(df: pd.DataFrame) -> pd.DataFrame:
       )
       out = out.drop(columns=[dc])
 
-  # 3) 불필요한 열 제거 후 '설치대수'와 '설치일자'를 앞쪽 주요 열 근처에 배치
   out = drop_unwanted_columns(out)
+
+  # 3) '설치대수'와 '설치일자'를 앞쪽 주요 열 근처에 배치
   cols = list(out.columns)
   for target in ["설치일자", "설치대수"]:
     if target in cols:
@@ -131,39 +124,71 @@ def sync_install_columns(df: pd.DataFrame) -> pd.DataFrame:
   return set_index_from_one(out)
 
 
+def _fetch_csv_text(url: str) -> str:
+  """URL에서 CSV 텍스트를 읽어옵니다."""
+  req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+  with urllib.request.urlopen(req, timeout=15) as resp:
+    raw_bytes = resp.read()
+  for enc in ("utf-8-sig", "utf-8", "cp949"):
+    try:
+      return raw_bytes.decode(enc)
+    except UnicodeDecodeError:
+      continue
+  return raw_bytes.decode("utf-8", errors="replace")
+
+
 @st.cache_data(ttl=30)
 def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
-  """공유문서(설치현황)에서 특정 시트 이름의 전체 데이터를 읽어와 동기화합니다."""
+  """공유문서(설치현황)에서 특정 시트의 데이터를 읽어와 '설치대수'·'설치일자'를 동기화합니다."""
   encoded_name = urllib.parse.quote(sheet_name)
-  url = f"https://docs.google.com/spreadsheets/d/{INSTALL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet={encoded_name}"
+  candidate_urls = [
+      f"https://docs.google.com/spreadsheets/d/{INSTALL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet={encoded_name}",
+      f"https://docs.google.com/spreadsheets/d/{INSTALL_SHEET_ID}/export?format=csv&sheet={encoded_name}",
+  ]
 
-  try:
-    raw_df = pd.read_csv(url, header=None, dtype=str, keep_default_na=False)
-  except Exception as e:
-    st.error(f"시트 데이터를 불러오는 중 오류가 발생했습니다 ({sheet_name}): {e}")
-    return sync_install_columns(pd.DataFrame())
+  raw_df = pd.DataFrame()
+  last_err = None
+  for url in candidate_urls:
+    try:
+      csv_text = _fetch_csv_text(url)
+      if not csv_text or "<html" in csv_text.lower():
+        continue
+      parsed = pd.read_csv(
+          io.StringIO(csv_text),
+          header=None,
+          dtype=str,
+          keep_default_na=False,
+      )
+      if not parsed.empty:
+        raw_df = parsed
+        break
+    except Exception as e:
+      last_err = e
+      continue
 
   if raw_df.empty:
+    if last_err is not None:
+      st.error(
+          f"시트 데이터를 불러오는 중 오류가 발생했습니다 ({sheet_name}):"
+          f" {last_err}"
+      )
     return sync_install_columns(pd.DataFrame())
 
-  # '건물명'이 포함된 실제 표 헤더 행을 정확히 탐색
+  # 실제 테이블 헤더 행 탐색 ('No.'와 '건물명'이 함께 있는 행 우선)
   header_idx = None
   for idx, row in raw_df.iterrows():
     row_vals = [clean_cell_text(v) for v in row.values]
-    if "건물명" in row_vals and (
-        "No." in row_vals
-        or any(
-            k in row_vals
-            for k in ["설치대수", "설치일", "설치일자", "지역1", "프로그램"]
-        )
-    ):
+    if "No." in row_vals and "건물명" in row_vals:
       header_idx = idx
       break
 
   if header_idx is None:
     for idx, row in raw_df.iterrows():
       row_vals = [clean_cell_text(v) for v in row.values]
-      if "건물명" in row_vals:
+      if "건물명" in row_vals and any(
+          k in row_vals
+          for k in ["설치대수", "설치일", "설치일자", "지역1", "프로그램"]
+      ):
         header_idx = idx
         break
 
@@ -211,10 +236,9 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   if "건물명" in df.columns:
     df = df[df["건물명"] != ""]
     df = df[~df["건물명"].isin(["합계", "총계", "소계", "계"])]
-    # 하단 요약 행(숫자만 있는 행) 제외
+    # 하단 요약 행(건물명 칸에 총계 숫자만 있는 행) 제외
     df = df[~df["건물명"].str.fullmatch(r"\d+")]
 
-  df = drop_unwanted_columns(df)
   df = sync_install_columns(df)
   return set_index_from_one(df)
 
@@ -639,7 +663,7 @@ if check_password():
             st.warning("⚠️ 건물명은 필수입니다.")
 
   # ==============================================================================
-  # [메뉴 4] 설치이력관리 (공유문서 [설치대수], [설치일자] 동기화 및 불필요 열 제거)
+  # [메뉴 4] 설치이력관리 ('오피스보드설치현황' 동기화 및 불필요 숫자 열 제거)
   # ==============================================================================
   elif menu == "🏢 설치이력관리":
     st.header("🏢 설치이력관리 (설치현황 공유문서 실시간 연동)")
