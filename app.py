@@ -13,6 +13,7 @@ st.set_page_config(
 # --- 2. 공유문서 연동 설정 ---
 INSTALL_SHEET_ID = "12-GkUyvORMFkPenI5OdGQnUbVZKHGDsp4g6zgKqapEg"
 MATERIAL_SHEET_ID = "1KTOuJoxxBIVM6rCL3PrQgkt7jwd4vK-kI7v4O-9aK0E"
+MONITOR_SIZE_COL = '모니터 사이즈( " )'
 
 
 def clean_cell(val) -> str:
@@ -211,6 +212,8 @@ def load_material_status_sheet(
         base_name = "교체후 일련번호"
       else:
         base_name = "일련번호"
+    elif h == "자재명":
+      base_name = MONITOR_SIZE_COL
     elif h != "":
       base_name = h
     else:
@@ -230,9 +233,7 @@ def load_material_status_sheet(
     df[col] = df[col].astype(str).map(clean_cell)
 
   if "건물명" in df.columns and "AS입고일" in df.columns:
-    df = df[
-        ~((df["건물명"] == "") & (df["AS입고일"] == ""))
-    ]
+    df = df[~((df["건물명"] == "") & (df["AS입고일"] == ""))]
     df = df[~df["건물명"].isin(["합계", "총계", "소계", "계"])]
 
   return set_index_from_one(df)
@@ -618,8 +619,10 @@ if check_password():
           new_entry["건물명"] = clean_cell(lrow.get("building_name", ""))
         if "설치 위치" in new_entry:
           new_entry["설치 위치"] = clean_cell(lrow.get("install_position", ""))
-        if "자재명" in new_entry:
-          new_entry["자재명"] = clean_cell(lrow.get("material_name", ""))
+        if MONITOR_SIZE_COL in new_entry:
+          new_entry[MONITOR_SIZE_COL] = clean_cell(
+              lrow.get("material_name", "")
+          )
         if "교체전 일련번호" in new_entry:
           new_entry["교체전 일련번호"] = clean_cell(lrow.get("old_sn", ""))
         if "교체후 일련번호" in new_entry:
@@ -670,7 +673,9 @@ if check_password():
           inbound_date = st.date_input("AS입고일", datetime.today())
           m_building = st.text_input("건물명", placeholder="예: 서울숲에이원")
           m_position = st.text_input("설치 위치", placeholder="예: B5층")
-          m_name = st.text_input("자재명", placeholder="예: 34, 25, 셋탑")
+          m_name = st.text_input(
+              MONITOR_SIZE_COL, placeholder="예: 34, 25, 셋탑"
+          )
         with c2:
           m_old_sn = st.text_input("교체전 일련번호", placeholder="예: TL-...")
           m_new_sn = st.text_input("교체후 일련번호", placeholder="예: FNT-...")
