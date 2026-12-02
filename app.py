@@ -27,7 +27,7 @@ def set_index_from_one(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def normalize_table(df: pd.DataFrame) -> pd.DataFrame:
-  """열 제목 '설치일'을 '설치일자'로 맞추고, 불필요한 열(No., 비고_숫자, 숫자만 있는 열)을 제거합니다."""
+  """열 상단 제목을 '설치일자'로 통일하고, 불필요한 열(No., 비고_숫자, 숫자만 있는 열)을 제거합니다."""
   if df is None or df.empty:
     return set_index_from_one(df)
 
@@ -37,15 +37,26 @@ def normalize_table(df: pd.DataFrame) -> pd.DataFrame:
 
   for col in out.columns:
     c = clean_text(col)
+    c_nospace = c.replace(" ", "")
     if c == "No." or re.fullmatch(r"비고_\d+", c) or re.fullmatch(r"\d+", c):
       drop_cols.append(col)
-    elif c.replace(" ", "") in ["설치일", "설치일자"] and col != "설치일자":
+    elif c_nospace in ["설치일", "설치일자"] and col != "설치일자":
       rename_map[col] = "설치일자"
 
   if drop_cols:
     out = out.drop(columns=drop_cols)
   if rename_map:
     out = out.rename(columns=rename_map)
+
+  # '설치일자' 열이 중복으로 생긴 경우 값만 그대로 이어 붙이고 중복 열 제거
+  if list(out.columns).count("설치일자") > 1:
+    date_cols = [c for c in out.columns if c == "설치일자"]
+    base = out[date_cols[0]].astype(str)
+    for extra in date_cols[1:]:
+      extra_vals = out[extra].astype(str)
+      base = base.where(base.str.strip() != "", extra_vals)
+    out = out.drop(columns=date_cols)
+    out["설치일자"] = base
 
   for col in out.columns:
     out[col] = out[col].astype(str).apply(clean_text)
@@ -55,7 +66,7 @@ def normalize_table(df: pd.DataFrame) -> pd.DataFrame:
 
 @st.cache_data(ttl=15)
 def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
-  """공유문서에서 지정된 시트의 데이터를 그대로 읽어옵니다."""
+  """공유문서에서 지정된 시트의 실제 표 머리글과 본문 데이터를 그대로 읽어옵니다."""
   encoded_name = urllib.parse.quote(sheet_name)
   url = f"https://docs.google.com/spreadsheets/d/{INSTALL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet={encoded_name}"
 
@@ -68,12 +79,28 @@ def load_google_sheet_by_name(sheet_name: str) -> pd.DataFrame:
   if raw_df.empty:
     return set_index_from_one(pd.DataFrame())
 
+  # 상단 요약/현황 영역을 건너뛰고 실제 본문 표의 머리글 행 찾기
   header_idx = None
   for idx, row in raw_df.iterrows():
     vals = [clean_text(v) for v in row.values]
-    if "건물명" in vals:
+    has_building = "건물명" in vals
+    has_table_cols = (
+        "No." in vals
+        or any(
+            v.replace(" ", "") in ["설치대수", "설치일", "설치일자", "지역1"]
+            for v in vals
+        )
+    )
+    if has_building and has_table_cols:
       header_idx = idx
       break
+
+  if header_idx is None:
+    for idx, row in raw_df.iterrows():
+      vals = [clean_text(v) for v in row.values]
+      if "건물명" in vals:
+        header_idx = idx
+        break
 
   if header_idx is None:
     return set_index_from_one(pd.DataFrame())
@@ -566,11 +593,6 @@ if check_password():
         st.rerun()
 
     df_sheet = load_google_sheet_by_name(selected_sheet)
-
-    if selected_sheet == "오피스보드설치현황":
-      with st.expander("🔎 원본 데이터 진단 (열 이름 및 상위 10행 확인)"):
-        st.write("인식된 열 목록:", list(df_sheet.columns))
-        st.dataframe(df_sheet.head(10), use_container_width=True, hide_index=False)
 
     conn = sqlite3.connect(DB_NAME)
     df_local = pd.read_sql(
