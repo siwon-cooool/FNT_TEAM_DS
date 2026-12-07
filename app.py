@@ -250,16 +250,26 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           background: #f1f5f9;
       }
       .as-cal-blank {
-          height: 114px;
+          min-height: 118px;
+          height: 100%;
           background: #f8fafc;
           border: 1px dashed #e2e8f0;
           border-radius: 8px;
           margin-bottom: 10px;
       }
-      /* 달력 그리드 내 버튼 자체를 카드 형태로 렌더링 (별도 버튼 없음) */
+      /* 달력 그리드 내 버튼 자체를 카드 형태로 렌더링 (줄바꿈 허용, ... 생략 방지) */
+      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button,
+      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div,
+      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button p {
+          white-space: pre-line !important;
+          text-overflow: clip !important;
+          overflow: visible !important;
+          word-break: break-word !important;
+          overflow-wrap: anywhere !important;
+      }
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button {
-          height: 114px !important;
-          min-height: 114px !important;
+          min-height: 118px !important;
+          height: auto !important;
           width: 100% !important;
           border-radius: 8px !important;
           padding: 8px 10px !important;
@@ -268,8 +278,7 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           align-items: flex-start !important;
           justify-content: flex-start !important;
           text-align: left !important;
-          white-space: pre-line !important;
-          line-height: 1.42 !important;
+          line-height: 1.45 !important;
           font-size: 12px !important;
           font-weight: 500 !important;
           background-color: #ffffff !important;
@@ -277,7 +286,6 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           color: #475569 !important;
           box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
           margin-bottom: 10px !important;
-          overflow: hidden !important;
       }
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button:hover {
           background-color: #f8fafc !important;
@@ -336,20 +344,18 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           date_str = f"{day_prefix}{d_item.strftime('%m/%d')}"
 
           if cnt > 0:
-            preview_lines = [f"{date_str}    {cnt}건", "────────────────"]
+            lines = [f"{date_str} ({cnt}건)"]
             for r in items[:2]:
               b_name = clean_cell(r.get("건물명", "")) or "건물미상"
               sym = clean_cell(r.get("증상", ""))
               line_txt = f"• {b_name}" + (f" · {sym}" if sym else "")
-              preview_lines.append(line_txt[:22])
+              lines.append(line_txt)
             if cnt > 2:
-              preview_lines.append(f"+{cnt - 2}건 더 있음")
-            card_text = "\n".join(preview_lines)
+              lines.append(f"+{cnt - 2}건 더 있음")
+            card_text = "\n".join(lines)
             btn_type = "secondary"
           else:
-            card_text = (
-                f"{date_str}    0건\n────────────────\nAS 내역 없음"
-            )
+            card_text = f"{date_str} (0건)\nAS 내역 없음"
             btn_type = "tertiary"
 
           if st.button(
