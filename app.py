@@ -1115,7 +1115,45 @@ if check_password():
 
     with tab_b:
       if not df_mat_sheet.empty:
-        df_mat_view = sort_material_by_latest_date(df_mat_sheet).head(15)
+        df_mat_merged = df_mat_sheet.copy()
+        if not df_mat_local.empty:
+          local_mat_rows = []
+          for _, lrow in df_mat_local.iterrows():
+            new_entry = {col: "" for col in df_mat_sheet.columns}
+            if "AS입고일" in new_entry:
+              new_entry["AS입고일"] = clean_cell(lrow.get("inbound_date", ""))
+            if "건물명" in new_entry:
+              new_entry["건물명"] = clean_cell(lrow.get("building_name", ""))
+            if "설치 위치" in new_entry:
+              new_entry["설치 위치"] = clean_cell(
+                  lrow.get("install_position", "")
+              )
+            if MONITOR_SIZE_COL in new_entry:
+              new_entry[MONITOR_SIZE_COL] = clean_cell(
+                  lrow.get("material_name", "")
+              )
+            if "교체전 일련번호" in new_entry:
+              new_entry["교체전 일련번호"] = clean_cell(lrow.get("old_sn", ""))
+            if "교체후 일련번호" in new_entry:
+              new_entry["교체후 일련번호"] = clean_cell(lrow.get("new_sn", ""))
+            if "증상" in new_entry:
+              new_entry["증상"] = clean_cell(lrow.get("symptom", ""))
+            if "비고" in new_entry:
+              new_entry["비고"] = clean_cell(lrow.get("notes", ""))
+            local_mat_rows.append(new_entry)
+          if local_mat_rows:
+            df_mat_merged = pd.concat(
+                [pd.DataFrame(local_mat_rows), df_mat_merged],
+                ignore_index=True,
+            ).fillna("")
+
+        df_mat_view = filter_df_by_date_range(
+            df_mat_merged, "AS입고일", default_start, today
+        )
+        st.caption(
+            f"조회 기간: {default_start.strftime('%Y-%m-%d')} ~"
+            f" {today.strftime('%Y-%m-%d')} (최근 30일 자재상태 변동)"
+        )
         df_mat_view = render_top_row_filter(
             df_mat_view,
             "dash_mat",
