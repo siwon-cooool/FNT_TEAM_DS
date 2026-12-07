@@ -250,26 +250,25 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           background: #f1f5f9;
       }
       .as-cal-blank {
-          min-height: 118px;
-          height: 100%;
+          height: 122px;
           background: #f8fafc;
           border: 1px dashed #e2e8f0;
           border-radius: 8px;
           margin-bottom: 10px;
       }
-      /* 달력 그리드 내 버튼 자체를 카드 형태로 렌더링 (줄바꿈 허용, ... 생략 방지) */
+      /* 달력 그리드 내 카드 버튼: 고정 크기 및 일관된 줄 정렬 */
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button,
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div,
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button p {
           white-space: pre-line !important;
-          text-overflow: clip !important;
-          overflow: visible !important;
-          word-break: break-word !important;
-          overflow-wrap: anywhere !important;
+          text-overflow: ellipsis !important;
+          overflow: hidden !important;
+          word-break: break-all !important;
       }
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button {
-          min-height: 118px !important;
-          height: auto !important;
+          height: 122px !important;
+          min-height: 122px !important;
+          max-height: 122px !important;
           width: 100% !important;
           border-radius: 8px !important;
           padding: 8px 10px !important;
@@ -278,8 +277,8 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           align-items: flex-start !important;
           justify-content: flex-start !important;
           text-align: left !important;
-          line-height: 1.45 !important;
-          font-size: 12px !important;
+          line-height: 1.32 !important;
+          font-size: 11.5px !important;
           font-weight: 500 !important;
           background-color: #ffffff !important;
           border: 1px solid #e2e8f0 !important;
@@ -343,20 +342,21 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           day_prefix = "☀️ " if is_today else ""
           date_str = f"{day_prefix}{d_item.strftime('%m/%d')}"
 
-          if cnt > 0:
-            lines = [f"{date_str} ({cnt}건)"]
-            for r in items[:2]:
-              b_name = clean_cell(r.get("건물명", "")) or "건물미상"
-              sym = clean_cell(r.get("증상", ""))
-              line_txt = f"• {b_name}" + (f" · {sym}" if sym else "")
-              lines.append(line_txt)
-            if cnt > 2:
-              lines.append(f"+{cnt - 2}건 더 있음")
-            card_text = "\n".join(lines)
-            btn_type = "secondary"
-          else:
-            card_text = f"{date_str} (0건)\nAS 내역 없음"
-            btn_type = "tertiary"
+          # 5줄 고정 구조: [일자, 총 N건, 건물명1, 건물명2, +N건 더 있음]
+          buildings = [
+              (clean_cell(r.get("건물명", "")) or "건물미상")[:14]
+              for r in items
+          ]
+          b1 = buildings[0] if len(buildings) >= 1 else " "
+          b2 = buildings[1] if len(buildings) >= 2 else " "
+          extra_line = (
+              f"+{cnt - 2}건 더 있음" if cnt > 2 else " "
+          )
+
+          card_text = "\n".join(
+              [date_str, f"총 {cnt}건", b1, b2, extra_line]
+          )
+          btn_type = "secondary" if cnt > 0 else "tertiary"
 
           if st.button(
               card_text,
