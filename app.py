@@ -166,7 +166,9 @@ def filter_df_by_date_range(
 ) -> pd.DataFrame:
   """날짜 열 기준으로 start_date ~ end_date 범위 내 행만 필터링하고 최신순 정렬합니다."""
   if df is None or df.empty:
-    return set_index_from_one(pd.DataFrame(columns=df.columns if df is not None else []))
+    return set_index_from_one(
+        pd.DataFrame(columns=df.columns if df is not None else [])
+    )
 
   if start_date > end_date:
     start_date, end_date = end_date, start_date
@@ -787,7 +789,9 @@ def render_top_row_filter(
   if allowed_cols is not None:
     allowed_set = {clean_cell(c).replace(" ", "") for c in allowed_cols}
     filterable_cols = [
-        col for col in df.columns if clean_cell(col).replace(" ", "") in allowed_set
+        col
+        for col in df.columns
+        if clean_cell(col).replace(" ", "") in allowed_set
     ]
   else:
     excluded_set = {clean_cell(c).replace(" ", "") for c in (exclude_cols or [])}
@@ -866,7 +870,7 @@ if check_password():
       "이동할 메뉴를 선택하세요:",
       [
           "📊 통합 현황 대시보드",
-          "📝 현장 AS 일지 등록",
+          "📝 현장 AS 일지",
           "📦 자산관리",
           "🏢 설치이력관리",
       ],
@@ -904,9 +908,7 @@ if check_password():
           value=f"{total_sites} 개소",
       )
     with col2:
-      st.metric(
-          label="자재상태 누적 건수", value=f"{total_mat_count} 건"
-      )
+      st.metric(label="자재상태 누적 건수", value=f"{total_mat_count} 건")
     with col3:
       st.metric(
           label="최근 30일 AS 처리 건수", value=f"{len(df_recent_as)} 건"
@@ -944,12 +946,12 @@ if check_password():
         st.info("자재상태 공유문서 데이터를 불러오지 못했습니다.")
 
   # ==============================================================================
-  # [메뉴 2] 현장 AS 일지 등록
+  # [메뉴 2] 현장 AS 일지
   # ==============================================================================
-  elif menu == "📝 현장 AS 일지 등록":
+  elif menu == "📝 현장 AS 일지":
     col_title, col_btn = st.columns([4, 1])
     with col_title:
-      st.header("📝 현장 AS 일지 관리 및 등록")
+      st.header("📝 현장 AS 일지")
     with col_btn:
       if st.button("🔄 공유문서 새로고침", key="refresh_as_log_sheet"):
         st.cache_data.clear()
@@ -1001,7 +1003,7 @@ if check_password():
     tab_as_list, tab_as_add = st.tabs(
         [
             f"📋 조회 결과 목록 ({len(df_period_as)}건)",
-            "➕ 현장 AS 일지 신규 등록",
+            "➕ 현장 AS 일지 신규 입력",
         ]
     )
 
@@ -1030,10 +1032,6 @@ if check_password():
 
     with tab_as_add:
       st.subheader("➕ 현장 AS 및 작업일지 신규 입력")
-      st.markdown(
-          "**자재 교체가 동반된 경우** 일련번호를 입력하시면"
-          " `자산관리(자재상태)`에도 실시간 동시 반영됩니다."
-      )
       with st.form("as_form"):
         col1, col2 = st.columns(2)
         with col1:
@@ -1064,16 +1062,9 @@ if check_password():
           action_taken = st.text_input(
               "처리내용", placeholder="예: 모니터 교체, 라우터 전원 재연결"
           )
-          old_sn = st.text_input(
-              "교체전 일련번호 (회수 S/N - TL 또는 FNT)",
-              placeholder="예: TL-202112160050",
+          notes = st.text_area(
+              "비고", placeholder="추가 전달사항 입력", height=108
           )
-          new_sn = st.text_input(
-              "교체후 일련번호 (투입 S/N - TL 또는 FNT)",
-              placeholder="예: FNT-202512260001",
-          )
-
-        notes = st.text_area("비고", placeholder="추가 전달사항 입력")
 
         submitted = st.form_submit_button("AS 일지 저장하기")
         if submitted:
@@ -1096,24 +1087,6 @@ if check_password():
                     notes,
                 ),
             )
-
-            if old_sn or new_sn:
-              cursor.execute(
-                  """
-                              INSERT INTO material_status (inbound_date, building_name, install_position, material_name, old_sn, new_sn, symptom, notes)
-                              VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                          """,
-                  (
-                      str(work_date),
-                      building_name,
-                      install_position,
-                      monitor_size.replace('"', ""),
-                      old_sn,
-                      new_sn,
-                      symptom,
-                      notes,
-                  ),
-              )
 
             conn.commit()
             conn.close()
