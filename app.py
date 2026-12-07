@@ -4,6 +4,7 @@ import sqlite3
 import urllib.parse
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 # --- 1. 페이지 설정 (반드시 최상단 위치) ---
 st.set_page_config(
@@ -214,7 +215,7 @@ def show_day_as_detail_dialog(target_date, day_rows: list):
   )
 
 
-def shorten_building_name(name: str, max_len: int) -> str:
+def shorten_building_name(name: str, max_len: int = 13) -> str:
   """건물명을 지정된 최대 글자 수에 맞춰 축약합니다."""
   s = clean_cell(name) or "건물미상"
   if max_len <= 0 or len(s) <= max_len:
@@ -237,40 +238,19 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           by_day[d_key].append(row.to_dict())
 
   weekday_names = ["일", "월", "화", "수", "목", "금", "토"]
-
-  ctrl_left, ctrl_right = st.columns([3, 2])
-  with ctrl_left:
-    st.caption(
-        f"조회 기간: {start_date.strftime('%Y-%m-%d')} ~"
-        f" {end_date.strftime('%Y-%m-%d')} (총 30일 · 카드를 클릭하면 상세"
-        " 팝업이 열립니다)"
-    )
-  with ctrl_right:
-    compact_mode = st.selectbox(
-        "카드 텍스트 축약",
-        options=[
-            "자동 (화면 비율 맞춤)",
-            "상세 (최대 14자)",
-            "컴팩트 (최대 7자)",
-        ],
-        index=0,
-        key="as_cal_compact_mode",
-        label_visibility="collapsed",
-    )
-
-  if compact_mode == "컴팩트 (최대 7자)":
-    max_b_len = 7
-    compact_css_class = "as-cal-force-compact"
-  elif compact_mode == "상세 (최대 14자)":
-    max_b_len = 14
-    compact_css_class = ""
-  else:
-    max_b_len = 12
-    compact_css_class = "as-cal-auto-compact"
+  st.caption(
+      f"조회 기간: {start_date.strftime('%Y-%m-%d')} ~"
+      f" {end_date.strftime('%Y-%m-%d')} (총 30일 · 카드를 클릭하면 상세"
+      " 팝업이 열립니다)"
+  )
 
   st.markdown(
       """
       <style>
+      :root {
+          --as-card-font-size: 11.5px;
+          --as-card-height: 122px;
+      }
       .as-cal-header-wrap {
           margin-bottom: 14px;
       }
@@ -283,17 +263,17 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           background: #f1f5f9;
       }
       .as-cal-blank {
-          height: 122px;
+          height: var(--as-card-height);
           background: #f8fafc;
           border: 1px dashed #e2e8f0;
           border-radius: 8px;
           margin-bottom: 10px;
       }
-      /* 달력 그리드 내 카드 버튼: 고정 크기 및 확실한 좌측 정렬 */
+      /* 달력 그리드 내 카드 버튼: 고정 크기 및 확실한 좌측 정렬 + 동적 폰트 크기 */
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button {
-          height: 122px !important;
-          min-height: 122px !important;
-          max-height: 122px !important;
+          height: var(--as-card-height) !important;
+          min-height: var(--as-card-height) !important;
+          max-height: var(--as-card-height) !important;
           width: 100% !important;
           border-radius: 8px !important;
           padding: 8px 10px !important;
@@ -303,7 +283,7 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           justify-content: flex-start !important;
           text-align: left !important;
           line-height: 1.32 !important;
-          font-size: 11.5px !important;
+          font-size: var(--as-card-font-size) !important;
           font-weight: 500 !important;
           background-color: #ffffff !important;
           border: 1px solid #e2e8f0 !important;
@@ -316,6 +296,7 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button p {
           width: 100% !important;
           text-align: left !important;
+          font-size: var(--as-card-font-size) !important;
           white-space: pre-line !important;
           text-overflow: ellipsis !important;
           overflow: hidden !important;
@@ -338,28 +319,64 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           border: 2px solid #dc2626 !important;
           color: #1d4ed8 !important;
       }
-      /* 좁은 창/비전체화면 대응 축약 스타일 */
-      @media (max-width: 1200px) {
-          .as-cal-auto-compact [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button {
-              font-size: 10.5px !important;
-              padding: 6px 7px !important;
-              line-height: 1.28 !important;
-          }
-      }
-      .as-cal-force-compact [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button {
-          font-size: 10.5px !important;
-          padding: 6px 7px !important;
-          line-height: 1.28 !important;
-      }
       </style>
       """,
       unsafe_allow_html=True,
   )
 
-  wrap_open = (
-      f"<div class='{compact_css_class}'>" if compact_css_class else "<div>"
+  # 브라우저 가로·세로 크기 변경에 따라 --as-card-font-size 및 카드 높이를 자동 조정
+  components.html(
+      """
+      <script>
+      (function() {
+          const parentWin = window.parent;
+          const parentDoc = parentWin.document;
+
+          function updateCardFontScale() {
+              const w = parentWin.innerWidth || 1280;
+              const h = parentWin.innerHeight || 800;
+
+              // 가로폭과 세로높이 비율을 함께 반영해 폰트 크기 산출 (9.5px ~ 12.5px)
+              const widthScale = w / 1440;
+              const heightScale = h / 860;
+              const combinedScale = Math.min(widthScale, Math.pow(heightScale, 0.75));
+              const rawFontPx = 11.8 * combinedScale;
+              const clampedFontPx = Math.max(9.5, Math.min(12.5, rawFontPx));
+
+              const rawCardHeight = 122 * Math.max(0.85, Math.min(1.12, combinedScale));
+              const clampedCardHeight = Math.round(rawCardHeight);
+
+              parentDoc.documentElement.style.setProperty(
+                  '--as-card-font-size',
+                  clampedFontPx.toFixed(2) + 'px'
+              );
+              parentDoc.documentElement.style.setProperty(
+                  '--as-card-height',
+                  clampedCardHeight + 'px'
+              );
+          }
+
+          updateCardFontScale();
+          parentWin.removeEventListener('resize', parentWin.__asCardResizeHandler || (() => {}));
+          parentWin.__asCardResizeHandler = updateCardFontScale;
+          parentWin.addEventListener('resize', updateCardFontScale);
+
+          if (parentWin.__asCardResizeObserver) {
+              parentWin.__asCardResizeObserver.disconnect();
+          }
+          if (typeof ResizeObserver !== 'undefined') {
+              const ro = new ResizeObserver(updateCardFontScale);
+              ro.observe(parentDoc.documentElement);
+              if (parentDoc.body) {
+                  ro.observe(parentDoc.body);
+              }
+              parentWin.__asCardResizeObserver = ro;
+          }
+      })();
+      </script>
+      """,
+      height=0,
   )
-  st.markdown(wrap_open, unsafe_allow_html=True)
 
   # 요일 헤더 (일 ~ 토) 및 첫 주와의 여백
   st.markdown("<div class='as-cal-header-wrap'>", unsafe_allow_html=True)
@@ -398,8 +415,7 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
 
           # 5줄 고정 구조: [일자, 총 N건, 건물명1, 건물명2, +N건 더 있음]
           buildings = [
-              shorten_building_name(r.get("건물명", ""), max_b_len)
-              for r in items
+              shorten_building_name(r.get("건물명", ""), 13) for r in items
           ]
           b1 = buildings[0] if len(buildings) >= 1 else " "
           b2 = buildings[1] if len(buildings) >= 2 else " "
@@ -415,8 +431,6 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
               use_container_width=True,
           ):
             show_day_as_detail_dialog(d_item, items)
-
-  st.markdown("</div>", unsafe_allow_html=True)
 
 
 def is_general_row_number_series(series: pd.Series) -> bool:
