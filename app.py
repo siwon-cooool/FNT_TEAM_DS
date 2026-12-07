@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 import re
 import sqlite3
 import urllib.parse
@@ -18,8 +18,14 @@ MONITOR_SIZE_COL = '모니터 사이즈( " )'
 FNT_SERIAL_COL = "F&T 일련번호"
 FNT_SERIAL_GUIDE = "[인치/0/생산년도/월/순번]"
 
-# AS일지 공유문서의 '자재상태'를 제외한 전체 연도별 시트 목록
-AS_LOG_SHEETS = ["26년", "25년", "24년", "22,23년", "20,21년"]
+# AS일지 공유문서의 '자재상태'를 제외한 연도별 시트 및 대표 연도 범위
+AS_LOG_SHEET_YEAR_MAP = [
+    ("26년", {2026}),
+    ("25년", {2025}),
+    ("24년", {2024}),
+    ("22,23년", {2022, 2023}),
+    ("20,21년", {2020, 2021}),
+]
 AS_LOG_STANDARD_COLS = [
     "작업일",
     "건물명",
@@ -152,6 +158,31 @@ def sort_by_latest_date_col(
   return set_index_from_one(out)
 
 
+def filter_df_by_date_range(
+    df: pd.DataFrame,
+    date_col_name: str,
+    start_date,
+    end_date,
+) -> pd.DataFrame:
+  """날짜 열 기준으로 start_date ~ end_date 범위 내 행만 필터링하고 최신순 정렬합니다."""
+  if df is None or df.empty:
+    return set_index_from_one(pd.DataFrame(columns=df.columns if df is not None else []))
+
+  if start_date > end_date:
+    start_date, end_date = end_date, start_date
+
+  start_ts = pd.Timestamp(start_date)
+  end_ts = pd.Timestamp(end_date)
+
+  out = df.copy().reset_index(drop=True)
+  if date_col_name in out.columns:
+    parsed = out[date_col_name].map(parse_korean_or_any_date)
+    mask = parsed.notna() & (parsed >= start_ts) & (parsed <= end_ts)
+    out = out[mask].copy()
+
+  return sort_by_latest_date_col(out, date_col_name)
+
+
 def sort_material_by_latest_date(df: pd.DataFrame) -> pd.DataFrame:
   """자재상태 데이터를 AS입고일 기준 최신일자 순(내림차순)으로 정렬합니다."""
   return sort_by_latest_date_col(df, "AS입고일")
@@ -222,7 +253,7 @@ def normalize_table(df: pd.DataFrame) -> pd.DataFrame:
   return set_index_from_one(out)
 
 
-@st.cache_data(ttl=15)
+@st.cache_data(ttl=60)
 def load_google_sheet_by_name(
     sheet_name: str, spreadsheet_id: str = INSTALL_SHEET_ID
 ) -> pd.DataFrame:
@@ -291,9 +322,9 @@ def load_google_sheet_by_name(
   return normalize_table(df)
 
 
-@st.cache_data(ttl=15)
+@st.cache_data(ttl=60)
 def load_single_as_log_sheet(sheet_name: str) -> pd.DataFrame:
-  """AS일지 공유문서의 개별 연도별 탭(26년, 25년, 24년, 22,23년, 20,21년)을 표준 열 구조로 읽어옵니다."""
+  """AS일지 공유문서의 개별 연도별 탭을 표준 열 구조로 읽어옵니다."""
   encoded_name = urllib.parse.quote(sheet_name)
   url = f"https://docs.google.com/spreadsheets/d/{MATERIAL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet={encoded_name}"
 
@@ -348,7 +379,6 @@ def load_single_as_log_sheet(sheet_name: str) -> pd.DataFrame:
   for col in df.columns:
     df[col] = df[col].astype(str).map(clean_cell)
 
-  # 시트마다 다른 열 이름('장소', '모니터', '내용1', '내용2', '파손')을 표준 컬럼으로 매핑
   standardized = pd.DataFrame(index=df.index)
   standardized["작업일"] = df["작업일"] if "작업일" in df.columns else ""
 
@@ -362,7 +392,6 @@ def load_single_as_log_sheet(sheet_name: str) -> pd.DataFrame:
   if "설치 위치" in df.columns:
     standardized["설치 위치"] = df["설치 위치"]
   elif "모니터" in df.columns and '모니터( " )' not in df.columns:
-    # 22,23년 / 20,21년 시트의 '모니터' 열에는 주로 설치 호기/위치(예: 4호기, D동1호, 1층외부)가 기록됨
     standardized["설치 위치"] = df["모니터"]
   else:
     standardized["설치 위치"] = ""
@@ -388,12 +417,8 @@ def load_single_as_log_sheet(sheet_name: str) -> pd.DataFrame:
   else:
     standardized["처리내용"] = ""
 
-  if "비고" in df.columns:
-    standardized["비고"] = df["비고"]
-  else:
-    standardized["비고"] = ""
+  standardized["비고"] = df["비고"] if "비고" in df.columns else ""
 
-  # 빈 행 및 합계 행 제거
   standardized = standardized[
       ~((standardized["작업일"] == "") & (standardized["건물명"] == ""))
   ]
@@ -404,11 +429,23 @@ def load_single_as_log_sheet(sheet_name: str) -> pd.DataFrame:
   return standardized[AS_LOG_STANDARD_COLS]
 
 
-@st.cache_data(ttl=15)
-def load_all_as_log_sheets() -> pd.DataFrame:
-  """AS일지 공유문서 내 '자재상태'를 제외한 모든 시트의 데이터를 하나로 통합해 최신일자 순으로 반환합니다."""
+@st.cache_data(ttl=60)
+def load_as_logs_by_date_range(start_date, end_date) -> pd.DataFrame:
+  """선택한 조회일 범위(start_date ~ end_date)에 해당하는 AS일지 시트만 읽어 최신순으로 반환합니다."""
+  if start_date > end_date:
+    start_date, end_date = end_date, start_date
+
+  target_years = set(range(start_date.year, end_date.year + 1))
+  sheets_to_load = [
+      sname
+      for sname, syears in AS_LOG_SHEET_YEAR_MAP
+      if syears & target_years
+  ]
+  if not sheets_to_load:
+    sheets_to_load = [AS_LOG_SHEET_YEAR_MAP[0][0]]
+
   frames = []
-  for sname in AS_LOG_SHEETS:
+  for sname in sheets_to_load:
     part = load_single_as_log_sheet(sname)
     if not part.empty:
       frames.append(part)
@@ -417,10 +454,10 @@ def load_all_as_log_sheets() -> pd.DataFrame:
     return set_index_from_one(pd.DataFrame(columns=AS_LOG_STANDARD_COLS))
 
   merged = pd.concat(frames, ignore_index=True).fillna("")
-  return sort_by_latest_date_col(merged, "작업일")
+  return filter_df_by_date_range(merged, "작업일", start_date, end_date)
 
 
-@st.cache_data(ttl=15)
+@st.cache_data(ttl=60)
 def load_material_status_sheet(
     sheet_name: str = "자재상태",
 ) -> pd.DataFrame:
@@ -512,7 +549,7 @@ def load_material_status_sheet(
   return set_index_from_one(df)
 
 
-@st.cache_data(ttl=15)
+@st.cache_data(ttl=60)
 def load_procurement_delivery_sheet(sheet_name: str) -> pd.DataFrame:
   """조달납품현황 공유문서의 품목 시트(25인치, 32인치, 55인치, 셋톱박스)를 읽어옵니다."""
   encoded_name = urllib.parse.quote(sheet_name)
@@ -663,9 +700,9 @@ def init_db():
 init_db()
 
 
-def get_combined_as_logs() -> pd.DataFrame:
-  """공유문서 AS일지 전체 시트(자재상태 제외) + 로컬 DB 등록 AS일지를 통합해 최신일자 순으로 반환합니다."""
-  df_sheet_as = load_all_as_log_sheets()
+def get_as_logs_for_period(start_date, end_date) -> pd.DataFrame:
+  """지정된 조회 기간(start_date ~ end_date)의 공유문서 + 로컬 DB AS일지를 최신순으로 반환합니다."""
+  df_sheet_as = load_as_logs_by_date_range(start_date, end_date)
 
   conn = sqlite3.connect(DB_NAME)
   df_local_as = pd.read_sql(
@@ -686,10 +723,18 @@ def get_combined_as_logs() -> pd.DataFrame:
           "처리내용": clean_cell(lrow.get("action_taken", "")),
           "비고": clean_cell(lrow.get("notes", "")),
       })
-    df_local_std = pd.DataFrame(local_rows, columns=AS_LOG_STANDARD_COLS)
-    df_combined = pd.concat(
-        [df_local_std, df_sheet_as], ignore_index=True
-    ).fillna("")
+    df_local_std = filter_df_by_date_range(
+        pd.DataFrame(local_rows, columns=AS_LOG_STANDARD_COLS),
+        "작업일",
+        start_date,
+        end_date,
+    )
+    if not df_local_std.empty:
+      df_combined = pd.concat(
+          [df_local_std, df_sheet_as], ignore_index=True
+      ).fillna("")
+    else:
+      df_combined = df_sheet_as.copy()
   else:
     df_combined = df_sheet_as.copy()
 
@@ -833,6 +878,9 @@ if check_password():
   if menu == "📊 통합 현황 대시보드":
     st.header("📊 업무용 공유 문서 통합 대시보드")
 
+    today = datetime.today().date()
+    default_start = today - timedelta(days=30)
+
     conn = sqlite3.connect(DB_NAME)
     df_mat_local = pd.read_sql("SELECT * FROM material_status", conn)
     conn.close()
@@ -842,7 +890,7 @@ if check_password():
     df_procure = load_google_sheet_by_name("조달설치")
     df_ari = load_google_sheet_by_name("ARI설치현황")
     df_mat_sheet = load_material_status_sheet("자재상태")
-    df_all_as = get_combined_as_logs()
+    df_recent_as = get_as_logs_for_period(default_start, today)
 
     total_sites = (
         len(df_office) + len(df_build) + len(df_procure) + len(df_ari)
@@ -860,16 +908,18 @@ if check_password():
           label="자재상태 누적 건수", value=f"{total_mat_count} 건"
       )
     with col3:
-      st.metric(label="누적 AS 처리 건수", value=f"{len(df_all_as)} 건")
+      st.metric(
+          label="최근 30일 AS 처리 건수", value=f"{len(df_recent_as)} 건"
+      )
     with col4:
       st.metric(label="공유문서 연동 상태", value="실시간 동기화 🟢")
 
     st.divider()
 
-    tab_a, tab_b = st.tabs(["📋 최근 AS 일지", "📦 최근 자재상태 변동"])
+    tab_a, tab_b = st.tabs(["📋 최근 30일 AS 일지", "📦 최근 자재상태 변동"])
     with tab_a:
-      if not df_all_as.empty:
-        df_logs_view = df_all_as.head(15)
+      if not df_recent_as.empty:
+        df_logs_view = df_recent_as.head(30)
         df_logs_view = render_top_row_filter(df_logs_view, "dash_logs")
         st.dataframe(
             df_logs_view,
@@ -878,7 +928,7 @@ if check_password():
             column_config=build_column_config(df_logs_view),
         )
       else:
-        st.info("등록된 AS 이력이 없습니다.")
+        st.info("최근 30일 이내 등록된 AS 이력이 없습니다.")
 
     with tab_b:
       if not df_mat_sheet.empty:
@@ -906,51 +956,60 @@ if check_password():
         st.rerun()
 
     st.markdown(
-        "AS일지 공유문서의 전체 연도별 시트(`26년`~`20,21년`, `자재상태` 제외)를"
-        " 통합 조회하고, 신규 현장 AS 처리 내역을 등록합니다."
+        "기본적으로 **조회일 기준 최근 30일** 내역만 최신순으로 빠르게"
+        " 불러오며, 조회 시작일·종료일을 직접 지정해 원하는 기간만 조회할 수"
+        " 있습니다."
     )
 
-    df_all_as = get_combined_as_logs()
+    today = datetime.today().date()
+    default_start = today - timedelta(days=30)
+
+    if "as_start_date" not in st.session_state:
+      st.session_state["as_start_date"] = default_start
+    if "as_end_date" not in st.session_state:
+      st.session_state["as_end_date"] = today
+
+    d_col1, d_col2, d_col3 = st.columns([2, 2, 2])
+    with d_col1:
+      start_date = st.date_input(
+          "조회 시작일",
+          value=st.session_state["as_start_date"],
+          key="as_start_date_input",
+      )
+      st.session_state["as_start_date"] = start_date
+    with d_col2:
+      end_date = st.date_input(
+          "조회 종료일",
+          value=st.session_state["as_end_date"],
+          key="as_end_date_input",
+      )
+      st.session_state["as_end_date"] = end_date
+    with d_col3:
+      st.markdown("<div style='padding-top: 28px;'></div>", unsafe_allow_html=True)
+      if st.button("🗓️ 최근 30일로 초기화", key="reset_as_30d"):
+        st.session_state["as_start_date"] = default_start
+        st.session_state["as_end_date"] = today
+        st.rerun()
+
+    if start_date > end_date:
+      st.warning(
+          "⚠️ 조회 시작일이 종료일보다 늦어 두 날짜를 자동으로 뒤집어 조회합니다."
+      )
+
+    df_period_as = get_as_logs_for_period(start_date, end_date)
 
     tab_as_list, tab_as_add = st.tabs(
-        [f"📋 현장 AS 일지 목록 ({len(df_all_as)}건)", "➕ 현장 AS 일지 신규 등록"]
+        [
+            f"📋 조회 결과 목록 ({len(df_period_as)}건)",
+            "➕ 현장 AS 일지 신규 등록",
+        ]
     )
 
     with tab_as_list:
-      if not df_all_as.empty:
-        parsed_col = (
-            df_all_as["작업일"].map(parse_korean_or_any_date)
-            if "작업일" in df_all_as.columns
-            else pd.Series([pd.NaT] * len(df_all_as))
-        )
-        year_labels = parsed_col.map(
-            lambda d: f"{int(d.year)}년" if pd.notna(d) else "연도 미상"
-        )
-        available_years = sorted(
-            [y for y in year_labels.unique() if y != "연도 미상"],
-            reverse=True,
-        )
-        if "연도 미상" in year_labels.values:
-          available_years.append("연도 미상")
-
-        year_options = available_years + ["전체"]
-        selected_year = st.radio(
-            "연도별 구분 보기:",
-            options=year_options,
-            horizontal=True,
-            key="as_log_year_selector",
-        )
-
-        if selected_year == "전체":
-          df_year_view = df_all_as.copy()
-        else:
-          df_year_view = df_all_as[year_labels == selected_year].copy()
-
-        df_year_view = sort_by_latest_date_col(df_year_view, "작업일")
-
+      if not df_period_as.empty:
         df_as_filtered = render_top_row_filter(
-            df_year_view,
-            f"as_log_{selected_year}",
+            df_period_as,
+            f"as_log_{start_date}_{end_date}",
             exclude_cols=["작업일", "설치 위치", "비고"],
         )
         st.data_editor(
@@ -960,12 +1019,13 @@ if check_password():
             height=420,
             num_rows="dynamic",
             column_config=build_column_config(df_as_filtered),
-            key=f"as_log_editor_{selected_year}",
+            key=f"as_log_editor_{start_date}_{end_date}",
         )
       else:
-        st.warning(
-            "AS일지 공유문서에서 데이터를 불러오지 못했습니다. 공유문서 링크"
-            " 권한('링크가 있는 모든 사용자 보기')을 확인해주세요."
+        st.info(
+            f"선택한 조회 기간({min(start_date, end_date)} ~"
+            f" {max(start_date, end_date)})에 해당하는 현장 AS 일지가 없습니다."
+            " 조회일자를 넓혀 다시 확인해보세요."
         )
 
     with tab_as_add:
