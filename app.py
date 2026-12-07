@@ -232,7 +232,7 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
   weekday_names = ["일", "월", "화", "수", "목", "금", "토"]
   st.caption(
       f"조회 기간: {start_date.strftime('%Y-%m-%d')} ~"
-      f" {end_date.strftime('%Y-%m-%d')} (총 30일 · 일자 칸을 클릭하면 상세"
+      f" {end_date.strftime('%Y-%m-%d')} (총 30일 · 일자 카드를 클릭하면 상세"
       " AS 내역 팝업이 열립니다)"
   )
 
@@ -326,8 +326,8 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           margin-top: 16px;
           text-align: center;
       }
-      /* 날짜 카드 위에 겹쳐 클릭을 받는 투명 버튼 */
-      div[data-testid="stButton"].as-cal-overlay-btn {
+      /* 날짜 카드 전체 영역에 겹치는 투명 클릭 버튼 */
+      div[data-testid="stButton"].as-cal-card-overlay-btn {
           position: absolute;
           top: 0;
           left: 0;
@@ -335,7 +335,7 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           height: 114px;
           z-index: 10;
       }
-      div[data-testid="stButton"].as-cal-overlay-btn > button {
+      div[data-testid="stButton"].as-cal-card-overlay-btn > button {
           width: 100% !important;
           height: 100% !important;
           min-height: 114px !important;
@@ -431,7 +431,7 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           )
 
           clicked = st.button(
-              f"{date_str} 상세 보기",
+              f"{date_str} 카드 열기",
               key=f"cal_day_btn_{d_item.strftime('%Y%m%d')}",
           )
           st.markdown(
@@ -440,9 +440,12 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
               (function() {{
                   const btns = window.parent.document.querySelectorAll('button');
                   for (const b of btns) {{
-                      if (b.innerText && b.innerText.trim() === '{date_str} 상세 보기') {{
+                      if (b.innerText && b.innerText.trim() === '{date_str} 카드 열기') {{
                           const wrap = b.closest('[data-testid="stButton"]');
-                          if (wrap) wrap.classList.add('as-cal-overlay-btn');
+                          if (wrap) {{
+                              wrap.classList.remove('as-cal-header-overlay-btn');
+                              wrap.classList.add('as-cal-card-overlay-btn');
+                          }}
                       }}
                   }}
               }})();
