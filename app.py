@@ -958,47 +958,64 @@ if check_password():
         st.rerun()
 
     st.markdown(
-        "기본적으로 **조회일 기준 최근 30일** 내역만 최신순으로 빠르게"
-        " 불러오며, 조회 시작일·종료일을 직접 지정해 원하는 기간만 조회할 수"
-        " 있습니다."
+        "조회 시작일과 종료일을 선택한 뒤 **조회** 버튼을 누르면 해당 기간의"
+        " AS 일지가 최신순으로 출력됩니다."
     )
 
     today = datetime.today().date()
     default_start = today - timedelta(days=30)
 
-    if "as_start_date" not in st.session_state:
-      st.session_state["as_start_date"] = default_start
-    if "as_end_date" not in st.session_state:
-      st.session_state["as_end_date"] = today
+    if "as_start_date_input" not in st.session_state:
+      st.session_state["as_start_date_input"] = default_start
+    if "as_end_date_input" not in st.session_state:
+      st.session_state["as_end_date_input"] = today
+    if "as_applied_start" not in st.session_state:
+      st.session_state["as_applied_start"] = default_start
+    if "as_applied_end" not in st.session_state:
+      st.session_state["as_applied_end"] = today
 
-    d_col1, d_col2, d_col3 = st.columns([2, 2, 2])
+    def apply_as_search_callback():
+      s_val = st.session_state.get("as_start_date_input", default_start)
+      e_val = st.session_state.get("as_end_date_input", today)
+      if s_val > e_val:
+        s_val, e_val = e_val, s_val
+        st.session_state["as_start_date_input"] = s_val
+        st.session_state["as_end_date_input"] = e_val
+      st.session_state["as_applied_start"] = s_val
+      st.session_state["as_applied_end"] = e_val
+
+    def reset_as_30d_callback():
+      st.session_state["as_start_date_input"] = default_start
+      st.session_state["as_end_date_input"] = today
+      st.session_state["as_applied_start"] = default_start
+      st.session_state["as_applied_end"] = today
+
+    d_col1, d_col2, d_col3, d_col4 = st.columns([2, 2, 1.3, 1.7])
     with d_col1:
-      start_date = st.date_input(
-          "조회 시작일",
-          value=st.session_state["as_start_date"],
-          key="as_start_date_input",
-      )
-      st.session_state["as_start_date"] = start_date
+      st.date_input("조회 시작일", key="as_start_date_input")
     with d_col2:
-      end_date = st.date_input(
-          "조회 종료일",
-          value=st.session_state["as_end_date"],
-          key="as_end_date_input",
-      )
-      st.session_state["as_end_date"] = end_date
+      st.date_input("조회 종료일", key="as_end_date_input")
     with d_col3:
       st.markdown("<div style='padding-top: 28px;'></div>", unsafe_allow_html=True)
-      if st.button("🗓️ 최근 30일로 초기화", key="reset_as_30d"):
-        st.session_state["as_start_date"] = default_start
-        st.session_state["as_end_date"] = today
-        st.rerun()
-
-    if start_date > end_date:
-      st.warning(
-          "⚠️ 조회 시작일이 종료일보다 늦어 두 날짜를 자동으로 뒤집어 조회합니다."
+      st.button(
+          "🔍 조회",
+          key="apply_as_search_btn",
+          on_click=apply_as_search_callback,
+          use_container_width=True,
+      )
+    with d_col4:
+      st.markdown("<div style='padding-top: 28px;'></div>", unsafe_allow_html=True)
+      st.button(
+          "🗓️ 최근 30일로 초기화",
+          key="reset_as_30d",
+          on_click=reset_as_30d_callback,
+          use_container_width=True,
       )
 
-    df_period_as = get_as_logs_for_period(start_date, end_date)
+    applied_start = st.session_state["as_applied_start"]
+    applied_end = st.session_state["as_applied_end"]
+
+    df_period_as = get_as_logs_for_period(applied_start, applied_end)
 
     tab_as_list, tab_as_add = st.tabs(
         [
@@ -1011,7 +1028,7 @@ if check_password():
       if not df_period_as.empty:
         df_as_filtered = render_top_row_filter(
             df_period_as,
-            f"as_log_{start_date}_{end_date}",
+            f"as_log_{applied_start}_{applied_end}",
             exclude_cols=["작업일", "설치 위치", "비고"],
         )
         st.data_editor(
@@ -1021,13 +1038,12 @@ if check_password():
             height=420,
             num_rows="dynamic",
             column_config=build_column_config(df_as_filtered),
-            key=f"as_log_editor_{start_date}_{end_date}",
+            key=f"as_log_editor_{applied_start}_{applied_end}",
         )
       else:
         st.info(
-            f"선택한 조회 기간({min(start_date, end_date)} ~"
-            f" {max(start_date, end_date)})에 해당하는 현장 AS 일지가 없습니다."
-            " 조회일자를 넓혀 다시 확인해보세요."
+            f"선택한 조회 기간({applied_start} ~ {applied_end})에 해당하는 현장"
+            " AS 일지가 없습니다. 일자를 변경한 뒤 '조회' 버튼을 눌러주세요."
         )
 
     with tab_as_add:
