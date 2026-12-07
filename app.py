@@ -214,6 +214,14 @@ def show_day_as_detail_dialog(target_date, day_rows: list):
   )
 
 
+def shorten_building_name(name: str, max_len: int) -> str:
+  """건물명을 지정된 최대 글자 수에 맞춰 축약합니다."""
+  s = clean_cell(name) or "건물미상"
+  if max_len <= 0 or len(s) <= max_len:
+    return s
+  return s[:max_len] + "…"
+
+
 def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
   """최근 30일(end_date - 29일 ~ end_date)의 AS 일지를 일~토 달력 그리드로 출력하고 카드 자체를 클릭하면 팝업을 띄웁니다."""
   start_date = end_date - timedelta(days=29)
@@ -229,11 +237,36 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           by_day[d_key].append(row.to_dict())
 
   weekday_names = ["일", "월", "화", "수", "목", "금", "토"]
-  st.caption(
-      f"조회 기간: {start_date.strftime('%Y-%m-%d')} ~"
-      f" {end_date.strftime('%Y-%m-%d')} (총 30일 · 일자 카드를 클릭하면 상세"
-      " AS 내역 팝업이 열립니다)"
-  )
+
+  ctrl_left, ctrl_right = st.columns([3, 2])
+  with ctrl_left:
+    st.caption(
+        f"조회 기간: {start_date.strftime('%Y-%m-%d')} ~"
+        f" {end_date.strftime('%Y-%m-%d')} (총 30일 · 카드를 클릭하면 상세"
+        " 팝업이 열립니다)"
+    )
+  with ctrl_right:
+    compact_mode = st.selectbox(
+        "카드 텍스트 축약",
+        options=[
+            "자동 (화면 비율 맞춤)",
+            "상세 (최대 14자)",
+            "컴팩트 (최대 7자)",
+        ],
+        index=0,
+        key="as_cal_compact_mode",
+        label_visibility="collapsed",
+    )
+
+  if compact_mode == "컴팩트 (최대 7자)":
+    max_b_len = 7
+    compact_css_class = "as-cal-force-compact"
+  elif compact_mode == "상세 (최대 14자)":
+    max_b_len = 14
+    compact_css_class = ""
+  else:
+    max_b_len = 12
+    compact_css_class = "as-cal-auto-compact"
 
   st.markdown(
       """
@@ -256,15 +289,7 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           border-radius: 8px;
           margin-bottom: 10px;
       }
-      /* 달력 그리드 내 카드 버튼: 고정 크기 및 일관된 줄 정렬 */
-      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button,
-      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div,
-      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button p {
-          white-space: pre-line !important;
-          text-overflow: ellipsis !important;
-          overflow: hidden !important;
-          word-break: break-all !important;
-      }
+      /* 달력 그리드 내 카드 버튼: 고정 크기 및 확실한 좌측 정렬 */
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button {
           height: 122px !important;
           min-height: 122px !important;
@@ -286,6 +311,17 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
           margin-bottom: 10px !important;
       }
+      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div,
+      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div > div,
+      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button p {
+          width: 100% !important;
+          text-align: left !important;
+          white-space: pre-line !important;
+          text-overflow: ellipsis !important;
+          overflow: hidden !important;
+          word-break: break-all !important;
+          margin: 0 !important;
+      }
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button:hover {
           background-color: #f8fafc !important;
           border-color: #cbd5e1 !important;
@@ -302,10 +338,28 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           border: 2px solid #dc2626 !important;
           color: #1d4ed8 !important;
       }
+      /* 좁은 창/비전체화면 대응 축약 스타일 */
+      @media (max-width: 1200px) {
+          .as-cal-auto-compact [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button {
+              font-size: 10.5px !important;
+              padding: 6px 7px !important;
+              line-height: 1.28 !important;
+          }
+      }
+      .as-cal-force-compact [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button {
+          font-size: 10.5px !important;
+          padding: 6px 7px !important;
+          line-height: 1.28 !important;
+      }
       </style>
       """,
       unsafe_allow_html=True,
   )
+
+  wrap_open = (
+      f"<div class='{compact_css_class}'>" if compact_css_class else "<div>"
+  )
+  st.markdown(wrap_open, unsafe_allow_html=True)
 
   # 요일 헤더 (일 ~ 토) 및 첫 주와의 여백
   st.markdown("<div class='as-cal-header-wrap'>", unsafe_allow_html=True)
@@ -344,18 +398,14 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
 
           # 5줄 고정 구조: [일자, 총 N건, 건물명1, 건물명2, +N건 더 있음]
           buildings = [
-              (clean_cell(r.get("건물명", "")) or "건물미상")[:14]
+              shorten_building_name(r.get("건물명", ""), max_b_len)
               for r in items
           ]
           b1 = buildings[0] if len(buildings) >= 1 else " "
           b2 = buildings[1] if len(buildings) >= 2 else " "
-          extra_line = (
-              f"+{cnt - 2}건 더 있음" if cnt > 2 else " "
-          )
+          extra_line = f"+{cnt - 2}건 더 있음" if cnt > 2 else " "
 
-          card_text = "\n".join(
-              [date_str, f"총 {cnt}건", b1, b2, extra_line]
-          )
+          card_text = "\n".join([date_str, f"총 {cnt}건", b1, b2, extra_line])
           btn_type = "secondary" if cnt > 0 else "tertiary"
 
           if st.button(
@@ -365,6 +415,8 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
               use_container_width=True,
           ):
             show_day_as_detail_dialog(d_item, items)
+
+  st.markdown("</div>", unsafe_allow_html=True)
 
 
 def is_general_row_number_series(series: pd.Series) -> bool:
