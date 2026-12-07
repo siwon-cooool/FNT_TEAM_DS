@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+import html
 import re
 import sqlite3
 import urllib.parse
@@ -215,7 +216,7 @@ def show_day_as_detail_dialog(target_date, day_rows: list):
 
 
 def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
-  """최근 30일(end_date - 29일 ~ end_date)의 AS 일지를 일~토 달력 그리드로 출력하고 일자 카드 클릭 시 팝업을 띄웁니다."""
+  """최근 30일(end_date - 29일 ~ end_date)의 AS 일지를 일~토 달력 그리드로 출력하고 카드 클릭 시 팝업을 띄웁니다."""
   start_date = end_date - timedelta(days=29)
   all_days = [start_date + timedelta(days=i) for i in range(30)]
 
@@ -231,7 +232,7 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
   weekday_names = ["일", "월", "화", "수", "목", "금", "토"]
   st.caption(
       f"조회 기간: {start_date.strftime('%Y-%m-%d')} ~"
-      f" {end_date.strftime('%Y-%m-%d')} (총 30일 · 일자 카드를 클릭하면 상세"
+      f" {end_date.strftime('%Y-%m-%d')} (총 30일 · 일자 카드를 누르면 상세"
       " AS 내역 팝업이 열립니다)"
   )
 
@@ -249,61 +250,73 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           border-radius: 6px;
           background: #f1f5f9;
       }
+      .as-cal-unified-card {
+          border-radius: 8px;
+          padding: 8px 10px 10px 10px;
+          height: 114px;
+          box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+          overflow: hidden;
+          margin-bottom: 4px;
+      }
+      .as-cal-unified-active {
+          background: #ffffff;
+          border: 2px solid #dc2626;
+          color: #1d4ed8;
+      }
+      .as-cal-unified-empty {
+          background: #ffffff;
+          border: 1px solid #e2e8f0;
+          color: #475569;
+      }
+      .as-cal-unified-today {
+          box-shadow: 0 0 0 2px rgba(29, 78, 216, 0.22);
+      }
+      .as-cal-unified-top {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          padding-bottom: 5px;
+          margin-bottom: 6px;
+          border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+          font-size: 12.5px;
+          font-weight: 700;
+      }
+      .as-cal-badge-active {
+          color: #1d4ed8;
+          font-weight: 700;
+      }
+      .as-cal-badge-empty {
+          color: #94a3b8;
+          font-weight: 500;
+          font-size: 11px;
+      }
       .as-cal-blank {
-          height: 116px;
+          height: 148px;
           background: #f8fafc;
           border: 1px dashed #e2e8f0;
           border-radius: 8px;
           margin-bottom: 10px;
       }
-      /* 일자 카드를 버튼 자체로 렌더링 (별도 버튼 없음) */
-      .st-key-as_cal_card_active button {
-          background-color: #ffffff !important;
-          border: 2px solid #dc2626 !important;
-          color: #1d4ed8 !important;
-          border-radius: 8px !important;
-          padding: 8px 10px !important;
-          height: 116px !important;
-          min-height: 116px !important;
-          width: 100% !important;
-          display: flex !important;
-          flex-direction: column !important;
-          align-items: flex-start !important;
-          justify-content: flex-start !important;
-          text-align: left !important;
-          white-space: pre-line !important;
-          line-height: 1.42 !important;
-          box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
-          margin-bottom: 10px !important;
+      .as-cal-unified-item {
+          font-size: 11.5px;
+          line-height: 1.45;
+          color: #1d4ed8;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          margin-top: 2px;
       }
-      .st-key-as_cal_card_active button:hover {
-          background-color: #f8fafc !important;
-          border-color: #dc2626 !important;
-          color: #1d4ed8 !important;
+      .as-cal-unified-more {
+          font-size: 11px;
+          color: #1d4ed8;
+          font-weight: 700;
+          margin-top: 4px;
       }
-      .st-key-as_cal_card_empty button {
-          background-color: #ffffff !important;
-          border: 1px solid #e2e8f0 !important;
-          color: #475569 !important;
-          border-radius: 8px !important;
-          padding: 8px 10px !important;
-          height: 116px !important;
-          min-height: 116px !important;
-          width: 100% !important;
-          display: flex !important;
-          flex-direction: column !important;
-          align-items: flex-start !important;
-          justify-content: flex-start !important;
-          text-align: left !important;
-          white-space: pre-line !important;
-          line-height: 1.42 !important;
-          box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
-          margin-bottom: 10px !important;
-      }
-      .st-key-as_cal_card_empty button:hover {
-          background-color: #f8fafc !important;
-          border-color: #cbd5e1 !important;
-          color: #334155 !important;
+      .as-cal-unified-none {
+          font-size: 11px;
+          color: #94a3b8;
+          margin-top: 16px;
+          text-align: center;
       }
       </style>
       """,
@@ -343,35 +356,57 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           cnt = len(items)
           is_today = d_item == today_date
           day_prefix = "☀️ " if is_today else ""
-          header_line = (
-              f"{day_prefix}{d_item.strftime('%m/%d')}  ({cnt}건)"
-              if cnt > 0
-              else f"{day_prefix}{d_item.strftime('%m/%d')}  (0건)"
-          )
+          date_str = f"{day_prefix}{d_item.strftime('%m/%d')}"
+
+          card_classes = [
+              "as-cal-unified-card",
+              "as-cal-unified-active" if cnt > 0 else "as-cal-unified-empty",
+          ]
+          if is_today:
+            card_classes.append("as-cal-unified-today")
 
           if cnt > 0:
+            right_badge = (
+                f"<span class='as-cal-badge-active'>{cnt}건</span>"
+            )
             preview_lines = []
             for r in items[:2]:
-              b_name = clean_cell(r.get("건물명", "")) or "건물미상"
-              sym = clean_cell(r.get("증상", ""))
+              b_name = html.escape(
+                  clean_cell(r.get("건물명", "")) or "건물미상"
+              )
+              sym = html.escape(clean_cell(r.get("증상", "")))
+              line_txt = f"• {b_name}" + (f" · {sym}" if sym else "")
               preview_lines.append(
-                  f"• {b_name}" + (f" · {sym}" if sym else "")
+                  f"<div class='as-cal-unified-item'>{line_txt}</div>"
               )
             if cnt > 2:
-              preview_lines.append(f"+{cnt - 2}건 더 있음")
-            card_label = header_line + "\n" + "\n".join(preview_lines)
+              preview_lines.append(
+                  f"<div class='as-cal-unified-more'>+{cnt - 2}건 더 있음</div>"
+              )
+            body_html = "".join(preview_lines)
           else:
-            card_label = header_line + "\nAS 내역 없음"
+            right_badge = "<span class='as-cal-badge-empty'>0건</span>"
+            body_html = "<div class='as-cal-unified-none'>AS 내역 없음</div>"
 
-          style_key = (
-              "as_cal_card_active" if cnt > 0 else "as_cal_card_empty"
+          date_color = "#1d4ed8" if cnt > 0 else "#334155"
+          top_html = (
+              "<div class='as-cal-unified-top'>"
+              f"<span style='color:{date_color};'>{html.escape(date_str)}</span>"
+              f"{right_badge}"
+              "</div>"
           )
-          if st.button(
-              card_label,
-              key=f"{style_key}_{d_item.strftime('%Y%m%d')}",
-              use_container_width=True,
-          ):
-            show_day_as_detail_dialog(d_item, items)
+
+          with st.container(border=False):
+            st.markdown(
+                f"<div class='{' '.join(card_classes)}'>{top_html}{body_html}</div>",
+                unsafe_allow_html=True,
+            )
+            if st.button(
+                f"{date_str} 상세 팝업",
+                key=f"cal_day_btn_{d_item.strftime('%Y%m%d')}",
+                use_container_width=True,
+            ):
+              show_day_as_detail_dialog(d_item, items)
 
 
 def is_general_row_number_series(series: pd.Series) -> bool:
