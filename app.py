@@ -103,7 +103,6 @@ def parse_korean_or_any_date(val) -> pd.Timestamp:
   if not s:
     return pd.NaT
 
-  # '2026년 11월 18일' 같은 한국어 날짜 표기 보정
   s_norm = re.sub(r"(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일?", r"\1-\2-\3", s)
   s_norm = re.sub(r"[./]", "-", s_norm)
   s_norm = re.sub(r"-+", "-", s_norm).strip("-")
@@ -877,7 +876,6 @@ if check_password():
               [pd.DataFrame(local_rows), df_sheet_mat], ignore_index=True
           ).fillna("")
 
-      # AS입고일 기준 최신일자 순으로 정렬
       df_sheet_mat = sort_material_by_latest_date(df_sheet_mat)
 
       tab1, tab2 = st.tabs(
@@ -901,7 +899,7 @@ if check_password():
           if "연도 미상" in year_labels.values:
             available_years.append("연도 미상")
 
-          year_options = ["전체"] + available_years
+          year_options = available_years + ["전체"]
           selected_year = st.radio(
               "연도별 구분 보기:",
               options=year_options,
