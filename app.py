@@ -191,8 +191,32 @@ def sort_material_by_latest_date(df: pd.DataFrame) -> pd.DataFrame:
   return sort_by_latest_date_col(df, "AS입고일")
 
 
+@st.dialog("📋 일자별 상세 AS 내역", width="large")
+def show_day_as_detail_dialog(target_date, day_rows: list):
+  """선택한 날짜의 상세 AS 내역을 팝업 창으로 출력합니다."""
+  st.markdown(f"### 📅 {target_date.strftime('%Y-%m-%d')} ({len(day_rows)}건)")
+  if not day_rows:
+    st.info("해당 일자에 등록된 현장 AS 내역이 없습니다.")
+    return
+
+  formatted_rows = []
+  for r in day_rows:
+    formatted_rows.append({
+        col: clean_cell(r.get(col, "")) for col in AS_LOG_STANDARD_COLS
+    })
+  detail_df = set_index_from_one(
+      pd.DataFrame(formatted_rows, columns=AS_LOG_STANDARD_COLS)
+  )
+  st.dataframe(
+      detail_df,
+      use_container_width=True,
+      hide_index=False,
+      column_config=build_column_config(detail_df),
+  )
+
+
 def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
-  """최근 30일(end_date - 29일 ~ end_date)의 AS 일지를 달력 그리드로 출력합니다."""
+  """최근 30일(end_date - 29일 ~ end_date)의 AS 일지를 일~토 달력 그리드로 출력하고 클릭 시 팝업을 띄웁니다."""
   start_date = end_date - timedelta(days=29)
   all_days = [start_date + timedelta(days=i) for i in range(30)]
 
@@ -203,19 +227,20 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
       if pd.notna(dt):
         d_key = dt.date()
         if d_key in by_day:
-          by_day[d_key].append(row)
+          by_day[d_key].append(row.to_dict())
 
-  weekday_names = ["월", "화", "수", "목", "금", "토", "일"]
+  weekday_names = ["일", "월", "화", "수", "목", "금", "토"]
   st.caption(
       f"조회 기간: {start_date.strftime('%Y-%m-%d')} ~"
-      f" {end_date.strftime('%Y-%m-%d')} (총 30일)"
+      f" {end_date.strftime('%Y-%m-%d')} (총 30일 · 일자를 클릭하면 상세 AS"
+      " 내역 팝업이 열립니다)"
   )
 
-  # 요일 헤더
+  # 요일 헤더 (일 ~ 토)
   header_cols = st.columns(7)
   for idx, wname in enumerate(weekday_names):
     color = (
-        "#d9534f" if idx == 6 else ("#2b6cb0" if idx == 5 else "inherit")
+        "#d9534f" if idx == 0 else ("#2b6cb0" if idx == 6 else "inherit")
     )
     header_cols[idx].markdown(
         f"<div style='text-align:center; font-weight:700; color:{color};"
@@ -223,13 +248,11 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
         unsafe_allow_html=True,
     )
 
-  # 첫째 날 요일(0=월 ~ 6=일) 앞 빈칸 채우기
-  first_weekday = start_date.weekday()
-  grid_cells = [None] * first_weekday + all_days
+  # 일요일 시작 기준(0=일 ~ 6=토) 앞 빈칸 채우기
+  first_sun_offset = (start_date.weekday() + 1) % 7
+  grid_cells = [None] * first_sun_offset + all_days
   while len(grid_cells) % 7 != 0:
     grid_cells.append(None)
-
-  active_dates = [d for d in reversed(all_days) if len(by_day[d]) > 0]
 
   for week_start in range(0, len(grid_cells), 7):
     week_days = grid_cells[week_start : week_start + 7]
@@ -252,16 +275,18 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           bg_color = (
               "#eef6ff" if cnt > 0 else ("#f8fafc" if is_today else "#ffffff")
           )
-          day_color = (
-              "#d9534f" if c_idx == 6 else ("#2b6cb0" if c_idx == 5 else "#111")
-          )
 
-          badge_html = (
-              f"<span style='background:#1f77b4; color:#fff; font-size:11px;"
-              f" font-weight:700; padding:1px 6px; border-radius:10px;'>{cnt}건</span>"
+          btn_label = (
+              f"📅 {d_item.strftime('%m/%d')} ({cnt}건)"
               if cnt > 0
-              else "<span style='color:#94a3b8; font-size:11px;'>-</span>"
+              else f"📅 {d_item.strftime('%m/%d')}"
           )
+          if st.button(
+              btn_label,
+              key=f"cal_day_btn_{d_item.strftime('%Y%m%d')}",
+              use_container_width=True,
+          ):
+            show_day_as_detail_dialog(d_item, items)
 
           preview_lines = []
           for r in items[:2]:
@@ -284,44 +309,16 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
               if preview_lines
               else (
                   "<div style='font-size:11px; color:#cbd5e1;"
-                  " margin-top:12px;'>AS 없음</div>"
+                  " margin-top:6px;'>AS 없음</div>"
               )
           )
 
           st.markdown(
-              f"<div style='min-height:112px; background:{bg_color};"
+              f"<div style='min-height:68px; background:{bg_color};"
               f" border:{border_style}; border-radius:6px; padding:6px 8px;"
-              " margin-bottom:6px;'>"
-              "<div style='display:flex; justify-content:space-between;"
-              " align-items:center; margin-bottom:4px;'>"
-              f"<span style='font-weight:700; font-size:12.5px; color:{day_color};'>{d_item.strftime('%m/%d')}</span>"
-              f"{badge_html}"
-              "</div>"
-              f"{body_html}"
-              "</div>",
+              f" margin-bottom:6px;'>{body_html}</div>",
               unsafe_allow_html=True,
           )
-
-  # 내역이 있는 날짜의 상세 내역 확인 섹션
-  if active_dates:
-    st.markdown("#### 📌 일자별 상세 AS 내역")
-    selected_cal_day = st.selectbox(
-        "상세 내역을 볼 날짜 선택",
-        options=active_dates,
-        format_func=lambda d: (
-            f"{d.strftime('%Y-%m-%d (%a)')} — {len(by_day[d])}건"
-        ),
-        key="cal_selected_day_box",
-    )
-    day_df = set_index_from_one(pd.DataFrame(by_day[selected_cal_day]))
-    st.dataframe(
-        day_df,
-        use_container_width=True,
-        hide_index=False,
-        column_config=build_column_config(day_df),
-    )
-  else:
-    st.info("최근 30일 달력 기간 내에 등록된 현장 AS 내역이 없습니다.")
 
 
 def is_general_row_number_series(series: pd.Series) -> bool:
