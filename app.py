@@ -232,19 +232,86 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
   weekday_names = ["일", "월", "화", "수", "목", "금", "토"]
   st.caption(
       f"조회 기간: {start_date.strftime('%Y-%m-%d')} ~"
-      f" {end_date.strftime('%Y-%m-%d')} (총 30일 · 일자를 클릭하면 상세 AS"
+      f" {end_date.strftime('%Y-%m-%d')} (총 30일 · 날짜를 누르면 상세 AS"
       " 내역 팝업이 열립니다)"
+  )
+
+  st.markdown(
+      """
+      <style>
+      .as-cal-header-row {
+          display: grid;
+          grid-template-columns: repeat(7, 1fr);
+          gap: 6px;
+          margin-bottom: 6px;
+      }
+      .as-cal-header-cell {
+          text-align: center;
+          font-weight: 700;
+          font-size: 13px;
+          padding: 6px 0;
+          border-radius: 6px;
+          background: #f1f5f9;
+      }
+      .as-cal-card {
+          border-radius: 8px;
+          padding: 8px 9px;
+          min-height: 82px;
+          margin-bottom: 8px;
+          box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+      }
+      .as-cal-card-active {
+          background: #eff6ff;
+          border: 1px solid #93c5fd;
+      }
+      .as-cal-card-empty {
+          background: #ffffff;
+          border: 1px solid #e2e8f0;
+      }
+      .as-cal-card-today {
+          outline: 2px solid #2563eb;
+      }
+      .as-cal-blank {
+          min-height: 118px;
+          background: #f8fafc;
+          border: 1px dashed #e2e8f0;
+          border-radius: 8px;
+          margin-bottom: 8px;
+      }
+      .as-cal-item {
+          font-size: 11.5px;
+          line-height: 1.45;
+          color: #1e293b;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          margin-top: 2px;
+      }
+      .as-cal-more {
+          font-size: 11px;
+          color: #2563eb;
+          font-weight: 600;
+          margin-top: 3px;
+      }
+      .as-cal-none {
+          font-size: 11px;
+          color: #94a3b8;
+          margin-top: 12px;
+          text-align: center;
+      }
+      </style>
+      """,
+      unsafe_allow_html=True,
   )
 
   # 요일 헤더 (일 ~ 토)
   header_cols = st.columns(7)
   for idx, wname in enumerate(weekday_names):
     color = (
-        "#d9534f" if idx == 0 else ("#2b6cb0" if idx == 6 else "inherit")
+        "#dc2626" if idx == 0 else ("#2563eb" if idx == 6 else "#334155")
     )
     header_cols[idx].markdown(
-        f"<div style='text-align:center; font-weight:700; color:{color};"
-        f" padding:4px 0; border-bottom:1px solid #ddd;'>{wname}</div>",
+        f"<div class='as-cal-header-cell' style='color:{color};'>{wname}</div>",
         unsafe_allow_html=True,
     )
 
@@ -254,69 +321,62 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
   while len(grid_cells) % 7 != 0:
     grid_cells.append(None)
 
+  today_date = datetime.today().date()
+
   for week_start in range(0, len(grid_cells), 7):
     week_days = grid_cells[week_start : week_start + 7]
     cols = st.columns(7)
     for c_idx, d_item in enumerate(week_days):
       with cols[c_idx]:
         if d_item is None:
-          st.markdown(
-              "<div style='min-height:112px; background:#fafafa;"
-              " border:1px solid #f0f0f0; border-radius:6px; margin-bottom:6px;'></div>",
-              unsafe_allow_html=True,
-          )
+          st.markdown("<div class='as-cal-blank'></div>", unsafe_allow_html=True)
         else:
           items = by_day[d_item]
           cnt = len(items)
-          is_today = d_item == datetime.today().date()
-          border_style = (
-              "2px solid #1f77b4" if is_today else "1px solid #e2e8f0"
-          )
-          bg_color = (
-              "#eef6ff" if cnt > 0 else ("#f8fafc" if is_today else "#ffffff")
+          is_today = d_item == today_date
+          day_prefix = "☀️ " if is_today else ""
+          btn_label = (
+              f"{day_prefix}{d_item.strftime('%m/%d')}  ({cnt}건)"
+              if cnt > 0
+              else f"{day_prefix}{d_item.strftime('%m/%d')}"
           )
 
-          btn_label = (
-              f"📅 {d_item.strftime('%m/%d')} ({cnt}건)"
-              if cnt > 0
-              else f"📅 {d_item.strftime('%m/%d')}"
-          )
           if st.button(
               btn_label,
               key=f"cal_day_btn_{d_item.strftime('%Y%m%d')}",
               use_container_width=True,
+              type="primary" if cnt > 0 else "secondary",
           ):
             show_day_as_detail_dialog(d_item, items)
 
-          preview_lines = []
-          for r in items[:2]:
-            b_name = html.escape(clean_cell(r.get("건물명", "")) or "건물미상")
-            sym = html.escape(clean_cell(r.get("증상", "")))
-            line_txt = f"• {b_name}" + (f" ({sym})" if sym else "")
-            preview_lines.append(
-                f"<div style='font-size:11.5px; color:#334155;"
-                " white-space:nowrap; overflow:hidden;"
-                f" text-overflow:ellipsis;'>{line_txt}</div>"
-            )
-          if cnt > 2:
-            preview_lines.append(
-                f"<div style='font-size:11px; color:#64748b;'>+{cnt - 2}건"
-                " 더보기</div>"
-            )
+          card_classes = [
+              "as-cal-card",
+              "as-cal-card-active" if cnt > 0 else "as-cal-card-empty",
+          ]
+          if is_today:
+            card_classes.append("as-cal-card-today")
 
-          body_html = (
-              "".join(preview_lines)
-              if preview_lines
-              else (
-                  "<div style='font-size:11px; color:#cbd5e1;"
-                  " margin-top:6px;'>AS 없음</div>"
+          if cnt > 0:
+            preview_lines = []
+            for r in items[:2]:
+              b_name = html.escape(
+                  clean_cell(r.get("건물명", "")) or "건물미상"
               )
-          )
+              sym = html.escape(clean_cell(r.get("증상", "")))
+              line_txt = f"• {b_name}" + (f" · {sym}" if sym else "")
+              preview_lines.append(
+                  f"<div class='as-cal-item'>{line_txt}</div>"
+              )
+            if cnt > 2:
+              preview_lines.append(
+                  f"<div class='as-cal-more'>+{cnt - 2}건 더 있음</div>"
+              )
+            body_html = "".join(preview_lines)
+          else:
+            body_html = "<div class='as-cal-none'>내역 없음</div>"
 
           st.markdown(
-              f"<div style='min-height:68px; background:{bg_color};"
-              f" border:{border_style}; border-radius:6px; padding:6px 8px;"
-              f" margin-bottom:6px;'>{body_html}</div>",
+              f"<div class='{' '.join(card_classes)}'>{body_html}</div>",
               unsafe_allow_html=True,
           )
 
