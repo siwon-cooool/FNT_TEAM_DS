@@ -216,7 +216,7 @@ def show_day_as_detail_dialog(target_date, day_rows: list):
 
 
 def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
-  """최근 30일(end_date - 29일 ~ end_date)의 AS 일지를 일~토 달력 그리드로 출력하고 클릭 시 팝업을 띄웁니다."""
+  """최근 30일(end_date - 29일 ~ end_date)의 AS 일지를 일~토 달력 그리드로 출력하고 카드 클릭 시 팝업을 띄웁니다."""
   start_date = end_date - timedelta(days=29)
   all_days = [start_date + timedelta(days=i) for i in range(30)]
 
@@ -232,8 +232,8 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
   weekday_names = ["일", "월", "화", "수", "목", "금", "토"]
   st.caption(
       f"조회 기간: {start_date.strftime('%Y-%m-%d')} ~"
-      f" {end_date.strftime('%Y-%m-%d')} (총 30일 · 일자 칸의 상세 보기 버튼을"
-      " 누르면 팝업이 열립니다)"
+      f" {end_date.strftime('%Y-%m-%d')} (총 30일 · 일자 칸을 클릭하면 상세"
+      " AS 내역 팝업이 열립니다)"
   )
 
   st.markdown(
@@ -250,12 +250,21 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           border-radius: 6px;
           background: #f1f5f9;
       }
+      .as-cal-cell-wrap {
+          position: relative;
+          margin-bottom: 10px;
+      }
       .as-cal-unified-card {
           border-radius: 8px;
           padding: 8px 10px 10px 10px;
-          min-height: 112px;
-          margin-bottom: 10px;
+          height: 114px;
           box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+          transition: transform 0.12s ease, box-shadow 0.12s ease;
+          overflow: hidden;
+      }
+      .as-cal-cell-wrap:hover .as-cal-unified-card {
+          transform: translateY(-1px);
+          box-shadow: 0 4px 10px rgba(15, 23, 42, 0.08);
       }
       .as-cal-unified-active {
           background: #ffffff;
@@ -290,7 +299,7 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           font-size: 11px;
       }
       .as-cal-blank {
-          min-height: 152px;
+          height: 114px;
           background: #f8fafc;
           border: 1px dashed #e2e8f0;
           border-radius: 8px;
@@ -314,8 +323,27 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
       .as-cal-unified-none {
           font-size: 11px;
           color: #94a3b8;
-          margin-top: 14px;
+          margin-top: 16px;
           text-align: center;
+      }
+      /* 날짜 카드 위에 겹쳐 클릭을 받는 투명 버튼 */
+      div[data-testid="stButton"].as-cal-overlay-btn {
+          position: absolute;
+          top: 0;
+          left: 0;
+          width: 100%;
+          height: 114px;
+          z-index: 10;
+      }
+      div[data-testid="stButton"].as-cal-overlay-btn > button {
+          width: 100% !important;
+          height: 100% !important;
+          min-height: 114px !important;
+          opacity: 0 !important;
+          cursor: pointer !important;
+          border: none !important;
+          padding: 0 !important;
+          margin: 0 !important;
       }
       </style>
       """,
@@ -357,14 +385,6 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           day_prefix = "☀️ " if is_today else ""
           date_str = f"{day_prefix}{d_item.strftime('%m/%d')}"
 
-          if st.button(
-              f"{date_str} 상세",
-              key=f"cal_day_btn_{d_item.strftime('%Y%m%d')}",
-              use_container_width=True,
-              type="primary" if cnt > 0 else "secondary",
-          ):
-            show_day_as_detail_dialog(d_item, items)
-
           card_classes = [
               "as-cal-unified-card",
               "as-cal-unified-active" if cnt > 0 else "as-cal-unified-empty",
@@ -404,9 +424,34 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           )
 
           st.markdown(
-              f"<div class='{' '.join(card_classes)}'>{top_html}{body_html}</div>",
+              "<div class='as-cal-cell-wrap'>"
+              f"<div class='{' '.join(card_classes)}'>{top_html}{body_html}</div>"
+              "</div>",
               unsafe_allow_html=True,
           )
+
+          clicked = st.button(
+              f"{date_str} 상세 보기",
+              key=f"cal_day_btn_{d_item.strftime('%Y%m%d')}",
+          )
+          st.markdown(
+              f"""
+              <script>
+              (function() {{
+                  const btns = window.parent.document.querySelectorAll('button');
+                  for (const b of btns) {{
+                      if (b.innerText && b.innerText.trim() === '{date_str} 상세 보기') {{
+                          const wrap = b.closest('[data-testid="stButton"]');
+                          if (wrap) wrap.classList.add('as-cal-overlay-btn');
+                      }}
+                  }}
+              }})();
+              </script>
+              """,
+              unsafe_allow_html=True,
+          )
+          if clicked:
+            show_day_as_detail_dialog(d_item, items)
 
 
 def is_general_row_number_series(series: pd.Series) -> bool:
