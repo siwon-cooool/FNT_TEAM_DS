@@ -31,12 +31,10 @@ def estimate_notes_column_width(
     for val in series.dropna():
       s = str(val).strip()
       if s and s.lower() != "nan":
-        # 줄바꿈이 있는 경우 가장 긴 줄 기준으로 측정
         longest_line = max((len(line) for line in s.splitlines()), default=0)
         candidates.append("가" * longest_line)
 
   max_visual_len = max((len(c) for c in candidates), default=0)
-  # 한글/공백/기호 혼재 텍스트 기준 넉넉한 픽셀 환산
   estimated = int(max_visual_len * 14 + 60)
   return max(min_width, min(max_width, estimated))
 
@@ -97,6 +95,48 @@ def set_index_from_one(df: pd.DataFrame) -> pd.DataFrame:
   out = df.copy().reset_index(drop=True)
   out.index = range(1, len(out) + 1)
   return out
+
+
+def parse_korean_or_any_date(val) -> pd.Timestamp:
+  """날짜 문자열을 Timestamp로 변환합니다. 파싱 불가 시 NaT를 반환합니다."""
+  s = clean_cell(val)
+  if not s:
+    return pd.NaT
+
+  # '2026년 11월 18일' 같은 한국어 날짜 표기 보정
+  s_norm = re.sub(r"(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일?", r"\1-\2-\3", s)
+  s_norm = re.sub(r"[./]", "-", s_norm)
+  s_norm = re.sub(r"-+", "-", s_norm).strip("-")
+
+  if re.fullmatch(r"\d{8}", s_norm):
+    s_norm = f"{s_norm[:4]}-{s_norm[4:6]}-{s_norm[6:8]}"
+
+  dt = pd.to_datetime(s_norm, errors="coerce")
+  if pd.isna(dt):
+    dt = pd.to_datetime(s, errors="coerce")
+  return dt
+
+
+def sort_material_by_latest_date(df: pd.DataFrame) -> pd.DataFrame:
+  """자재상태 데이터를 AS입고일 기준 최신일자 순(내림차순)으로 정렬합니다."""
+  if df is None or df.empty:
+    return set_index_from_one(df)
+
+  out = df.copy().reset_index(drop=True)
+  date_col = "AS입고일" if "AS입고일" in out.columns else None
+
+  if date_col:
+    parsed_dates = out[date_col].map(parse_korean_or_any_date)
+    out["_parsed_date"] = parsed_dates
+    out["_has_date"] = out["_parsed_date"].notna()
+    out["_orig_order"] = range(len(out))
+    out = out.sort_values(
+        by=["_has_date", "_parsed_date", "_orig_order"],
+        ascending=[False, False, True],
+        kind="mergesort",
+    ).drop(columns=["_parsed_date", "_has_date", "_orig_order"])
+
+  return set_index_from_one(out)
 
 
 def is_general_row_number_series(series: pd.Series) -> bool:
@@ -666,7 +706,7 @@ if check_password():
 
     with tab_b:
       if not df_mat_sheet.empty:
-        df_mat_view = set_index_from_one(df_mat_sheet.tail(15).iloc[::-1])
+        df_mat_view = sort_material_by_latest_date(df_mat_sheet).head(15)
         df_mat_view = render_top_row_filter(df_mat_view, "dash_mat")
         st.dataframe(
             df_mat_view,
@@ -833,11 +873,12 @@ if check_password():
           local_rows.append(new_entry)
 
         if local_rows:
-          df_sheet_mat = set_index_from_one(
-              pd.concat(
-                  [pd.DataFrame(local_rows), df_sheet_mat], ignore_index=True
-              ).fillna("")
-          )
+          df_sheet_mat = pd.concat(
+              [pd.DataFrame(local_rows), df_sheet_mat], ignore_index=True
+          ).fillna("")
+
+      # AS입고일 기준 최신일자 순으로 정렬
+      df_sheet_mat = sort_material_by_latest_date(df_sheet_mat)
 
       tab1, tab2 = st.tabs(
           [f"📋 자재상태 목록 ({len(df_sheet_mat)}건)", "➕ 자재 입출고/교체 신규 등록"]
@@ -845,9 +886,39 @@ if check_password():
 
       with tab1:
         if not df_sheet_mat.empty:
+          parsed_col = (
+              df_sheet_mat["AS입고일"].map(parse_korean_or_any_date)
+              if "AS입고일" in df_sheet_mat.columns
+              else pd.Series([pd.NaT] * len(df_sheet_mat))
+          )
+          year_labels = parsed_col.map(
+              lambda d: f"{int(d.year)}년" if pd.notna(d) else "연도 미상"
+          )
+          available_years = sorted(
+              [y for y in year_labels.unique() if y != "연도 미상"],
+              reverse=True,
+          )
+          if "연도 미상" in year_labels.values:
+            available_years.append("연도 미상")
+
+          year_options = ["전체"] + available_years
+          selected_year = st.radio(
+              "연도별 구분 보기:",
+              options=year_options,
+              horizontal=True,
+              key="mat_year_selector",
+          )
+
+          if selected_year == "전체":
+            df_year_view = df_sheet_mat.copy()
+          else:
+            df_year_view = df_sheet_mat[year_labels == selected_year].copy()
+
+          df_year_view = sort_material_by_latest_date(df_year_view)
+
           df_mat_filtered = render_top_row_filter(
-              df_sheet_mat,
-              "mat_자재상태",
+              df_year_view,
+              f"mat_자재상태_{selected_year}",
               exclude_cols=[
                   "AS입고일",
                   "설치 위치",
@@ -863,7 +934,7 @@ if check_password():
               height=420,
               num_rows="dynamic",
               column_config=build_column_config(df_mat_filtered),
-              key="mat_editor_자재상태",
+              key=f"mat_editor_자재상태_{selected_year}",
           )
         else:
           st.warning(
