@@ -18,6 +18,18 @@ MONITOR_SIZE_COL = '모니터 사이즈( " )'
 FNT_SERIAL_COL = "F&T 일련번호"
 FNT_SERIAL_GUIDE = "[인치/0/생산년도/월/순번]"
 
+# AS일지 공유문서의 '자재상태'를 제외한 전체 연도별 시트 목록
+AS_LOG_SHEETS = ["26년", "25년", "24년", "22,23년", "20,21년"]
+AS_LOG_STANDARD_COLS = [
+    "작업일",
+    "건물명",
+    "설치 위치",
+    '모니터( " )',
+    "증상",
+    "처리내용",
+    "비고",
+]
+
 
 def estimate_notes_column_width(
     series: pd.Series,
@@ -54,8 +66,8 @@ def build_column_config(df: pd.DataFrame) -> dict:
       "교체전 일련번호": 190,
       "교체후 일련번호": 190,
       "조달청 접수번호": 150,
-      "증상": 160,
-      "처리내용": 180,
+      "증상": 210,
+      "처리내용": 220,
   }
 
   for col in df.columns:
@@ -103,7 +115,9 @@ def parse_korean_or_any_date(val) -> pd.Timestamp:
   if not s:
     return pd.NaT
 
-  s_norm = re.sub(r"(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일?", r"\1-\2-\3", s)
+  s_norm = re.sub(
+      r"(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일?", r"\1-\2-\3", s
+  )
   s_norm = re.sub(r"[./]", "-", s_norm)
   s_norm = re.sub(r"-+", "-", s_norm).strip("-")
 
@@ -116,16 +130,16 @@ def parse_korean_or_any_date(val) -> pd.Timestamp:
   return dt
 
 
-def sort_material_by_latest_date(df: pd.DataFrame) -> pd.DataFrame:
-  """자재상태 데이터를 AS입고일 기준 최신일자 순(내림차순)으로 정렬합니다."""
+def sort_by_latest_date_col(
+    df: pd.DataFrame, date_col_name: str
+) -> pd.DataFrame:
+  """지정된 날짜 열을 기준으로 최신일자 순(내림차순) 정렬합니다."""
   if df is None or df.empty:
     return set_index_from_one(df)
 
   out = df.copy().reset_index(drop=True)
-  date_col = "AS입고일" if "AS입고일" in out.columns else None
-
-  if date_col:
-    parsed_dates = out[date_col].map(parse_korean_or_any_date)
+  if date_col_name in out.columns:
+    parsed_dates = out[date_col_name].map(parse_korean_or_any_date)
     out["_parsed_date"] = parsed_dates
     out["_has_date"] = out["_parsed_date"].notna()
     out["_orig_order"] = range(len(out))
@@ -136,6 +150,11 @@ def sort_material_by_latest_date(df: pd.DataFrame) -> pd.DataFrame:
     ).drop(columns=["_parsed_date", "_has_date", "_orig_order"])
 
   return set_index_from_one(out)
+
+
+def sort_material_by_latest_date(df: pd.DataFrame) -> pd.DataFrame:
+  """자재상태 데이터를 AS입고일 기준 최신일자 순(내림차순)으로 정렬합니다."""
+  return sort_by_latest_date_col(df, "AS입고일")
 
 
 def is_general_row_number_series(series: pd.Series) -> bool:
@@ -270,6 +289,135 @@ def load_google_sheet_by_name(
     df = df[~df["건물명"].str.fullmatch(r"\d+")]
 
   return normalize_table(df)
+
+
+@st.cache_data(ttl=15)
+def load_single_as_log_sheet(sheet_name: str) -> pd.DataFrame:
+  """AS일지 공유문서의 개별 연도별 탭(26년, 25년, 24년, 22,23년, 20,21년)을 표준 열 구조로 읽어옵니다."""
+  encoded_name = urllib.parse.quote(sheet_name)
+  url = f"https://docs.google.com/spreadsheets/d/{MATERIAL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet={encoded_name}"
+
+  try:
+    raw_df = pd.read_csv(url, header=None, dtype=str, keep_default_na=False)
+  except Exception:
+    return pd.DataFrame(columns=AS_LOG_STANDARD_COLS)
+
+  if raw_df.empty:
+    return pd.DataFrame(columns=AS_LOG_STANDARD_COLS)
+
+  header_idx = None
+  for idx, row in raw_df.iterrows():
+    vals = [clean_cell(v) for v in row.values]
+    if "작업일" in vals and ("건물명" in vals or "장소" in vals):
+      header_idx = idx
+      break
+
+  if header_idx is None:
+    return pd.DataFrame(columns=AS_LOG_STANDARD_COLS)
+
+  headers = [clean_cell(c) for c in raw_df.iloc[header_idx]]
+  body = raw_df.iloc[header_idx + 1 :].copy()
+
+  last_valid_idx = -1
+  for i, h in enumerate(headers):
+    has_val = (
+        any(clean_cell(v) != "" for v in body.iloc[:, i])
+        if not body.empty
+        else False
+    )
+    if h != "" or has_val:
+      last_valid_idx = i
+
+  if last_valid_idx < 0:
+    return pd.DataFrame(columns=AS_LOG_STANDARD_COLS)
+
+  df = body.iloc[:, : last_valid_idx + 1].copy()
+  col_names = []
+  seen = {}
+  for i in range(last_valid_idx + 1):
+    h = headers[i] if i < len(headers) else ""
+    name = h if h != "" else f"비고_{i + 1}"
+    if name in seen:
+      seen[name] += 1
+      name = f"{name}_{seen[name]}"
+    else:
+      seen[name] = 0
+    col_names.append(name)
+
+  df.columns = col_names
+  for col in df.columns:
+    df[col] = df[col].astype(str).map(clean_cell)
+
+  # 시트마다 다른 열 이름('장소', '모니터', '내용1', '내용2', '파손')을 표준 컬럼으로 매핑
+  standardized = pd.DataFrame(index=df.index)
+  standardized["작업일"] = df["작업일"] if "작업일" in df.columns else ""
+
+  if "건물명" in df.columns:
+    standardized["건물명"] = df["건물명"]
+  elif "장소" in df.columns:
+    standardized["건물명"] = df["장소"]
+  else:
+    standardized["건물명"] = ""
+
+  if "설치 위치" in df.columns:
+    standardized["설치 위치"] = df["설치 위치"]
+  elif "모니터" in df.columns and '모니터( " )' not in df.columns:
+    # 22,23년 / 20,21년 시트의 '모니터' 열에는 주로 설치 호기/위치(예: 4호기, D동1호, 1층외부)가 기록됨
+    standardized["설치 위치"] = df["모니터"]
+  else:
+    standardized["설치 위치"] = ""
+
+  if '모니터( " )' in df.columns:
+    standardized['모니터( " )'] = df['모니터( " )']
+  elif "파손" in df.columns:
+    standardized['모니터( " )'] = df["파손"]
+  else:
+    standardized['모니터( " )'] = ""
+
+  if "증상" in df.columns:
+    standardized["증상"] = df["증상"]
+  elif "내용1" in df.columns:
+    standardized["증상"] = df["내용1"]
+  else:
+    standardized["증상"] = ""
+
+  if "처리내용" in df.columns:
+    standardized["처리내용"] = df["처리내용"]
+  elif "내용2" in df.columns:
+    standardized["처리내용"] = df["내용2"]
+  else:
+    standardized["처리내용"] = ""
+
+  if "비고" in df.columns:
+    standardized["비고"] = df["비고"]
+  else:
+    standardized["비고"] = ""
+
+  # 빈 행 및 합계 행 제거
+  standardized = standardized[
+      ~((standardized["작업일"] == "") & (standardized["건물명"] == ""))
+  ]
+  standardized = standardized[
+      ~standardized["건물명"].isin(["합계", "총계", "소계", "계"])
+  ]
+
+  return standardized[AS_LOG_STANDARD_COLS]
+
+
+@st.cache_data(ttl=15)
+def load_all_as_log_sheets() -> pd.DataFrame:
+  """AS일지 공유문서 내 '자재상태'를 제외한 모든 시트의 데이터를 하나로 통합해 최신일자 순으로 반환합니다."""
+  frames = []
+  for sname in AS_LOG_SHEETS:
+    part = load_single_as_log_sheet(sname)
+    if not part.empty:
+      frames.append(part)
+
+  if not frames:
+    return set_index_from_one(pd.DataFrame(columns=AS_LOG_STANDARD_COLS))
+
+  merged = pd.concat(frames, ignore_index=True).fillna("")
+  return sort_by_latest_date_col(merged, "작업일")
 
 
 @st.cache_data(ttl=15)
@@ -515,6 +663,39 @@ def init_db():
 init_db()
 
 
+def get_combined_as_logs() -> pd.DataFrame:
+  """공유문서 AS일지 전체 시트(자재상태 제외) + 로컬 DB 등록 AS일지를 통합해 최신일자 순으로 반환합니다."""
+  df_sheet_as = load_all_as_log_sheets()
+
+  conn = sqlite3.connect(DB_NAME)
+  df_local_as = pd.read_sql(
+      "SELECT * FROM maintenance_logs ORDER BY work_date DESC, log_id DESC",
+      conn,
+  ).fillna("")
+  conn.close()
+
+  if not df_local_as.empty:
+    local_rows = []
+    for _, lrow in df_local_as.iterrows():
+      local_rows.append({
+          "작업일": clean_cell(lrow.get("work_date", "")),
+          "건물명": clean_cell(lrow.get("building_name", "")),
+          "설치 위치": clean_cell(lrow.get("install_position", "")),
+          '모니터( " )': clean_cell(lrow.get("monitor_size", "")),
+          "증상": clean_cell(lrow.get("symptom", "")),
+          "처리내용": clean_cell(lrow.get("action_taken", "")),
+          "비고": clean_cell(lrow.get("notes", "")),
+      })
+    df_local_std = pd.DataFrame(local_rows, columns=AS_LOG_STANDARD_COLS)
+    df_combined = pd.concat(
+        [df_local_std, df_sheet_as], ignore_index=True
+    ).fillna("")
+  else:
+    df_combined = df_sheet_as.copy()
+
+  return sort_by_latest_date_col(df_combined, "작업일")
+
+
 # --- 4. 비밀번호 인증 로직 (0000 고정) ---
 def check_password():
 
@@ -653,7 +834,6 @@ if check_password():
     st.header("📊 업무용 공유 문서 통합 대시보드")
 
     conn = sqlite3.connect(DB_NAME)
-    df_logs = pd.read_sql("SELECT * FROM maintenance_logs", conn)
     df_mat_local = pd.read_sql("SELECT * FROM material_status", conn)
     conn.close()
 
@@ -662,6 +842,7 @@ if check_password():
     df_procure = load_google_sheet_by_name("조달설치")
     df_ari = load_google_sheet_by_name("ARI설치현황")
     df_mat_sheet = load_material_status_sheet("자재상태")
+    df_all_as = get_combined_as_logs()
 
     total_sites = (
         len(df_office) + len(df_build) + len(df_procure) + len(df_ari)
@@ -679,7 +860,7 @@ if check_password():
           label="자재상태 누적 건수", value=f"{total_mat_count} 건"
       )
     with col3:
-      st.metric(label="누적 AS 처리 건수", value=f"{len(df_logs)} 건")
+      st.metric(label="누적 AS 처리 건수", value=f"{len(df_all_as)} 건")
     with col4:
       st.metric(label="공유문서 연동 상태", value="실시간 동기화 🟢")
 
@@ -687,12 +868,8 @@ if check_password():
 
     tab_a, tab_b = st.tabs(["📋 최근 AS 일지", "📦 최근 자재상태 변동"])
     with tab_a:
-      if not df_logs.empty:
-        df_logs_view = df_logs.sort_values(by="log_id", ascending=False).head(
-            15
-        )
-        if "log_id" in df_logs_view.columns:
-          df_logs_view = df_logs_view.drop(columns=["log_id"])
+      if not df_all_as.empty:
+        df_logs_view = df_all_as.head(15)
         df_logs_view = render_top_row_filter(df_logs_view, "dash_logs")
         st.dataframe(
             df_logs_view,
@@ -720,98 +897,169 @@ if check_password():
   # [메뉴 2] 현장 AS 일지 등록
   # ==============================================================================
   elif menu == "📝 현장 AS 일지 등록":
-    st.header("📝 현장 AS 및 작업일지 입력")
+    col_title, col_btn = st.columns([4, 1])
+    with col_title:
+      st.header("📝 현장 AS 일지 관리 및 등록")
+    with col_btn:
+      if st.button("🔄 공유문서 새로고침", key="refresh_as_log_sheet"):
+        st.cache_data.clear()
+        st.rerun()
+
     st.markdown(
-        "현장 AS 처리 내역을 기록합니다. **자재 교체가 동반된 경우** 일련번호를"
-        " 입력하시면 `자산관리(자재상태)`에도 실시간 동시 반영됩니다."
+        "AS일지 공유문서의 전체 연도별 시트(`26년`~`20,21년`, `자재상태` 제외)를"
+        " 통합 조회하고, 신규 현장 AS 처리 내역을 등록합니다."
     )
 
-    with st.form("as_form"):
-      col1, col2 = st.columns(2)
-      with col1:
-        work_date = st.date_input("작업일", datetime.today())
-        building_name = st.text_input("건물명", placeholder="예: 문정역테라타워")
-        install_position = st.text_input(
-            "설치 위치", placeholder="예: ev13, L층, B1"
+    df_all_as = get_combined_as_logs()
+
+    tab_as_list, tab_as_add = st.tabs(
+        [f"📋 현장 AS 일지 목록 ({len(df_all_as)}건)", "➕ 현장 AS 일지 신규 등록"]
+    )
+
+    with tab_as_list:
+      if not df_all_as.empty:
+        parsed_col = (
+            df_all_as["작업일"].map(parse_korean_or_any_date)
+            if "작업일" in df_all_as.columns
+            else pd.Series([pd.NaT] * len(df_all_as))
         )
-        monitor_size = st.selectbox(
-            '모니터( " )',
-            [
-                '21.5"',
-                '25"',
-                '32"',
-                '34"',
-                '43"',
-                '49"',
-                '55"',
-                '65"',
-                '75"',
-                "셋탑/기타",
-            ],
+        year_labels = parsed_col.map(
+            lambda d: f"{int(d.year)}년" if pd.notna(d) else "연도 미상"
         )
-      with col2:
-        symptom = st.text_input(
-            "증상", placeholder="예: 통신불량, 전원불량, 블랙스크린"
+        available_years = sorted(
+            [y for y in year_labels.unique() if y != "연도 미상"],
+            reverse=True,
         )
-        action_taken = st.text_input(
-            "처리내용", placeholder="예: 모니터 교체, 라우터 전원 재연결"
-        )
-        old_sn = st.text_input(
-            "교체전 일련번호 (회수 S/N - TL 또는 FNT)",
-            placeholder="예: TL-202112160050",
-        )
-        new_sn = st.text_input(
-            "교체후 일련번호 (투입 S/N - TL 또는 FNT)",
-            placeholder="예: FNT-202512260001",
+        if "연도 미상" in year_labels.values:
+          available_years.append("연도 미상")
+
+        year_options = available_years + ["전체"]
+        selected_year = st.radio(
+            "연도별 구분 보기:",
+            options=year_options,
+            horizontal=True,
+            key="as_log_year_selector",
         )
 
-      notes = st.text_area("비고", placeholder="추가 전달사항 입력")
+        if selected_year == "전체":
+          df_year_view = df_all_as.copy()
+        else:
+          df_year_view = df_all_as[year_labels == selected_year].copy()
 
-      submitted = st.form_submit_button("AS 일지 저장하기")
-      if submitted:
-        if building_name and symptom and action_taken:
-          conn = sqlite3.connect(DB_NAME)
-          cursor = conn.cursor()
+        df_year_view = sort_by_latest_date_col(df_year_view, "작업일")
 
-          cursor.execute(
-              """
-                        INSERT INTO maintenance_logs (work_date, building_name, install_position, monitor_size, symptom, action_taken, notes)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-              (
-                  str(work_date),
-                  building_name,
-                  install_position,
-                  monitor_size,
-                  symptom,
-                  action_taken,
-                  notes,
-              ),
+        df_as_filtered = render_top_row_filter(
+            df_year_view,
+            f"as_log_{selected_year}",
+            exclude_cols=["작업일", "설치 위치", "비고"],
+        )
+        st.data_editor(
+            df_as_filtered,
+            use_container_width=True,
+            hide_index=False,
+            height=420,
+            num_rows="dynamic",
+            column_config=build_column_config(df_as_filtered),
+            key=f"as_log_editor_{selected_year}",
+        )
+      else:
+        st.warning(
+            "AS일지 공유문서에서 데이터를 불러오지 못했습니다. 공유문서 링크"
+            " 권한('링크가 있는 모든 사용자 보기')을 확인해주세요."
+        )
+
+    with tab_as_add:
+      st.subheader("➕ 현장 AS 및 작업일지 신규 입력")
+      st.markdown(
+          "**자재 교체가 동반된 경우** 일련번호를 입력하시면"
+          " `자산관리(자재상태)`에도 실시간 동시 반영됩니다."
+      )
+      with st.form("as_form"):
+        col1, col2 = st.columns(2)
+        with col1:
+          work_date = st.date_input("작업일", datetime.today())
+          building_name = st.text_input("건물명", placeholder="예: 문정역테라타워")
+          install_position = st.text_input(
+              "설치 위치", placeholder="예: ev13, L층, B1"
+          )
+          monitor_size = st.selectbox(
+              '모니터( " )',
+              [
+                  '21.5"',
+                  '25"',
+                  '32"',
+                  '34"',
+                  '43"',
+                  '49"',
+                  '55"',
+                  '65"',
+                  '75"',
+                  "셋탑/기타",
+              ],
+          )
+        with col2:
+          symptom = st.text_input(
+              "증상", placeholder="예: 통신불량, 전원불량, 블랙스크린"
+          )
+          action_taken = st.text_input(
+              "처리내용", placeholder="예: 모니터 교체, 라우터 전원 재연결"
+          )
+          old_sn = st.text_input(
+              "교체전 일련번호 (회수 S/N - TL 또는 FNT)",
+              placeholder="예: TL-202112160050",
+          )
+          new_sn = st.text_input(
+              "교체후 일련번호 (투입 S/N - TL 또는 FNT)",
+              placeholder="예: FNT-202512260001",
           )
 
-          if old_sn or new_sn:
+        notes = st.text_area("비고", placeholder="추가 전달사항 입력")
+
+        submitted = st.form_submit_button("AS 일지 저장하기")
+        if submitted:
+          if building_name and symptom and action_taken:
+            conn = sqlite3.connect(DB_NAME)
+            cursor = conn.cursor()
+
             cursor.execute(
                 """
-                            INSERT INTO material_status (inbound_date, building_name, install_position, material_name, old_sn, new_sn, symptom, notes)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
+                          INSERT INTO maintenance_logs (work_date, building_name, install_position, monitor_size, symptom, action_taken, notes)
+                          VALUES (?, ?, ?, ?, ?, ?, ?)
+                      """,
                 (
                     str(work_date),
                     building_name,
                     install_position,
-                    monitor_size.replace('"', ""),
-                    old_sn,
-                    new_sn,
+                    monitor_size,
                     symptom,
+                    action_taken,
                     notes,
                 ),
             )
 
-          conn.commit()
-          conn.close()
-          st.success(f"✅ [{building_name}] AS 일지가 실시간 저장되었습니다!")
-        else:
-          st.warning("⚠️ 건물명, 증상, 처리내용은 필수 입력 항목입니다.")
+            if old_sn or new_sn:
+              cursor.execute(
+                  """
+                              INSERT INTO material_status (inbound_date, building_name, install_position, material_name, old_sn, new_sn, symptom, notes)
+                              VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                          """,
+                  (
+                      str(work_date),
+                      building_name,
+                      install_position,
+                      monitor_size.replace('"', ""),
+                      old_sn,
+                      new_sn,
+                      symptom,
+                      notes,
+                  ),
+              )
+
+            conn.commit()
+            conn.close()
+            st.success(f"✅ [{building_name}] AS 일지가 실시간 저장되었습니다!")
+          else:
+            st.warning("⚠️ 건물명, 증상, 처리내용은 필수 입력 항목입니다.")
 
   # ==============================================================================
   # [메뉴 3] 자산관리
