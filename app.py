@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+import html
 import re
 import sqlite3
 import urllib.parse
@@ -188,6 +189,139 @@ def filter_df_by_date_range(
 def sort_material_by_latest_date(df: pd.DataFrame) -> pd.DataFrame:
   """자재상태 데이터를 AS입고일 기준 최신일자 순(내림차순)으로 정렬합니다."""
   return sort_by_latest_date_col(df, "AS입고일")
+
+
+def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
+  """최근 30일(end_date - 29일 ~ end_date)의 AS 일지를 달력 그리드로 출력합니다."""
+  start_date = end_date - timedelta(days=29)
+  all_days = [start_date + timedelta(days=i) for i in range(30)]
+
+  by_day = {d: [] for d in all_days}
+  if df_as is not None and not df_as.empty and "작업일" in df_as.columns:
+    for _, row in df_as.iterrows():
+      dt = parse_korean_or_any_date(row.get("작업일", ""))
+      if pd.notna(dt):
+        d_key = dt.date()
+        if d_key in by_day:
+          by_day[d_key].append(row)
+
+  weekday_names = ["월", "화", "수", "목", "금", "토", "일"]
+  st.caption(
+      f"조회 기간: {start_date.strftime('%Y-%m-%d')} ~"
+      f" {end_date.strftime('%Y-%m-%d')} (총 30일)"
+  )
+
+  # 요일 헤더
+  header_cols = st.columns(7)
+  for idx, wname in enumerate(weekday_names):
+    color = (
+        "#d9534f" if idx == 6 else ("#2b6cb0" if idx == 5 else "inherit")
+    )
+    header_cols[idx].markdown(
+        f"<div style='text-align:center; font-weight:700; color:{color};"
+        f" padding:4px 0; border-bottom:1px solid #ddd;'>{wname}</div>",
+        unsafe_allow_html=True,
+    )
+
+  # 첫째 날 요일(0=월 ~ 6=일) 앞 빈칸 채우기
+  first_weekday = start_date.weekday()
+  grid_cells = [None] * first_weekday + all_days
+  while len(grid_cells) % 7 != 0:
+    grid_cells.append(None)
+
+  active_dates = [d for d in reversed(all_days) if len(by_day[d]) > 0]
+
+  for week_start in range(0, len(grid_cells), 7):
+    week_days = grid_cells[week_start : week_start + 7]
+    cols = st.columns(7)
+    for c_idx, d_item in enumerate(week_days):
+      with cols[c_idx]:
+        if d_item is None:
+          st.markdown(
+              "<div style='min-height:112px; background:#fafafa;"
+              " border:1px solid #f0f0f0; border-radius:6px; margin-bottom:6px;'></div>",
+              unsafe_allow_html=True,
+          )
+        else:
+          items = by_day[d_item]
+          cnt = len(items)
+          is_today = d_item == datetime.today().date()
+          border_style = (
+              "2px solid #1f77b4" if is_today else "1px solid #e2e8f0"
+          )
+          bg_color = (
+              "#eef6ff" if cnt > 0 else ("#f8fafc" if is_today else "#ffffff")
+          )
+          day_color = (
+              "#d9534f" if c_idx == 6 else ("#2b6cb0" if c_idx == 5 else "#111")
+          )
+
+          badge_html = (
+              f"<span style='background:#1f77b4; color:#fff; font-size:11px;"
+              f" font-weight:700; padding:1px 6px; border-radius:10px;'>{cnt}건</span>"
+              if cnt > 0
+              else "<span style='color:#94a3b8; font-size:11px;'>-</span>"
+          )
+
+          preview_lines = []
+          for r in items[:2]:
+            b_name = html.escape(clean_cell(r.get("건물명", "")) or "건물미상")
+            sym = html.escape(clean_cell(r.get("증상", "")))
+            line_txt = f"• {b_name}" + (f" ({sym})" if sym else "")
+            preview_lines.append(
+                f"<div style='font-size:11.5px; color:#334155;"
+                " white-space:nowrap; overflow:hidden;"
+                f" text-overflow:ellipsis;'>{line_txt}</div>"
+            )
+          if cnt > 2:
+            preview_lines.append(
+                f"<div style='font-size:11px; color:#64748b;'>+{cnt - 2}건"
+                " 더보기</div>"
+            )
+
+          body_html = (
+              "".join(preview_lines)
+              if preview_lines
+              else (
+                  "<div style='font-size:11px; color:#cbd5e1;"
+                  " margin-top:12px;'>AS 없음</div>"
+              )
+          )
+
+          st.markdown(
+              f"<div style='min-height:112px; background:{bg_color};"
+              f" border:{border_style}; border-radius:6px; padding:6px 8px;"
+              " margin-bottom:6px;'>"
+              "<div style='display:flex; justify-content:space-between;"
+              " align-items:center; margin-bottom:4px;'>"
+              f"<span style='font-weight:700; font-size:12.5px; color:{day_color};'>{d_item.strftime('%m/%d')}</span>"
+              f"{badge_html}"
+              "</div>"
+              f"{body_html}"
+              "</div>",
+              unsafe_allow_html=True,
+          )
+
+  # 내역이 있는 날짜의 상세 내역 확인 섹션
+  if active_dates:
+    st.markdown("#### 📌 일자별 상세 AS 내역")
+    selected_cal_day = st.selectbox(
+        "상세 내역을 볼 날짜 선택",
+        options=active_dates,
+        format_func=lambda d: (
+            f"{d.strftime('%Y-%m-%d (%a)')} — {len(by_day[d])}건"
+        ),
+        key="cal_selected_day_box",
+    )
+    day_df = set_index_from_one(pd.DataFrame(by_day[selected_cal_day]))
+    st.dataframe(
+        day_df,
+        use_container_width=True,
+        hide_index=False,
+        column_config=build_column_config(day_df),
+    )
+  else:
+    st.info("최근 30일 달력 기간 내에 등록된 현장 AS 내역이 없습니다.")
 
 
 def is_general_row_number_series(series: pd.Series) -> bool:
@@ -883,7 +1017,7 @@ if check_password():
     st.header("📊 업무용 공유 문서 통합 대시보드")
 
     today = datetime.today().date()
-    default_start = today - timedelta(days=30)
+    default_start = today - timedelta(days=29)
 
     conn = sqlite3.connect(DB_NAME)
     df_mat_local = pd.read_sql("SELECT * FROM material_status", conn)
@@ -918,24 +1052,24 @@ if check_password():
 
     st.divider()
 
-    tab_a, tab_b = st.tabs(["📋 최근 30일 AS 일지", "📦 최근 자재상태 변동"])
+    tab_a, tab_b = st.tabs(["📅 최근 30일 AS 일지", "📦 최근 자재상태 변동"])
     with tab_a:
-      if not df_recent_as.empty:
-        df_logs_view = df_recent_as.head(30)
-        df_logs_view = render_top_row_filter(df_logs_view, "dash_logs")
-        st.dataframe(
-            df_logs_view,
-            use_container_width=True,
-            hide_index=False,
-            column_config=build_column_config(df_logs_view),
-        )
-      else:
-        st.info("최근 30일 이내 등록된 AS 이력이 없습니다.")
+      render_30day_as_calendar(df_recent_as, today)
 
     with tab_b:
       if not df_mat_sheet.empty:
         df_mat_view = sort_material_by_latest_date(df_mat_sheet).head(15)
-        df_mat_view = render_top_row_filter(df_mat_view, "dash_mat")
+        df_mat_view = render_top_row_filter(
+            df_mat_view,
+            "dash_mat",
+            exclude_cols=[
+                "AS입고일",
+                "설치 위치",
+                "교체전 일련번호",
+                "교체후 일련번호",
+                "비고",
+            ],
+        )
         st.dataframe(
             df_mat_view,
             use_container_width=True,
