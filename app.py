@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from pathlib import Path
 import re
 import sqlite3
 import urllib.parse
@@ -11,13 +12,63 @@ st.set_page_config(
     page_title="F&T홀딩스 DS개발팀 그룹웨어", page_icon="🖥️", layout="wide"
 )
 
-# --- 2. 공유문서 연동 설정 ---
+# --- 2. 공유문서 및 로고 경로 설정 ---
 INSTALL_SHEET_ID = "12-GkUyvORMFkPenI5OdGQnUbVZKHGDsp4g6zgKqapEg"
 MATERIAL_SHEET_ID = "1KTOuJoxxBIVM6rCL3PrQgkt7jwd4vK-kI7v4O-9aK0E"
 PROCUREMENT_SHEET_ID = "1HaSkhrMVXaxtRe7q7o__qq0dd1ggRwWGfL4iwLslcP4"
 MONITOR_SIZE_COL = '모니터 사이즈( " )'
 FNT_SERIAL_COL = "F&T 일련번호"
 FNT_SERIAL_GUIDE = "[인치/0/생산년도/월/순번]"
+
+
+def resolve_sidebar_logo_path():
+  """app.py 기준 경로에서 F&T 로고 파일을 탐색합니다."""
+  base_dir = Path(__file__).resolve().parent
+  candidates = [
+      base_dir / "F&T 로고 정방형.jpg",
+      base_dir / "assets" / "F&T 로고 정방형.jpg",
+      base_dir / "images" / "F&T 로고 정방형.jpg",
+      Path("F&T 로고 정방형.jpg"),
+  ]
+  for path in candidates:
+    if path.exists():
+      return str(path)
+  return None
+
+
+def render_sidebar_logo():
+  """왼쪽 사이드바 최상단에 F&T HOLDINGS 로고를 출력합니다."""
+  logo_path = resolve_sidebar_logo_path()
+  st.sidebar.markdown(
+      """
+      <style>
+      [data-testid="stSidebar"] > div:first-child {
+          padding-top: 1.2rem;
+      }
+      .fnt-sidebar-logo-wrap {
+          background-color: #ffffff;
+          border: 1px solid #e2e8f0;
+          border-radius: 10px;
+          padding: 8px 12px;
+          margin-bottom: 12px;
+          text-align: center;
+      }
+      </style>
+      """,
+      unsafe_allow_html=True,
+  )
+  if logo_path:
+    with st.sidebar:
+      col_l, col_c, col_r = st.columns([0.15, 0.7, 0.15])
+      with col_c:
+        st.image(logo_path, use_container_width=True)
+      st.markdown("---")
+  else:
+    st.sidebar.info(
+        "로고 이미지(`F&T 로고 정방형.jpg`)를 `app.py`와 같은 폴더에"
+        " 배치하면 상단에 표시됩니다."
+    )
+
 
 # AS일지 공유문서의 '자재상태'를 제외한 연도별 시트 및 대표 연도 범위
 AS_LOG_SHEET_YEAR_MAP = [
@@ -1129,7 +1180,8 @@ def render_top_row_filter(
 if check_password():
   st.title("F&T홀딩스 DS개발팀 그룹웨어")
 
-  # --- 5. 사이드바 메인 메뉴 ---
+  # --- 5. 사이드바 상단 로고 및 메인 메뉴 ---
+  render_sidebar_logo()
   st.sidebar.markdown("### 📌 메인 메뉴")
   menu = st.sidebar.radio(
       "이동할 메뉴를 선택하세요:",
