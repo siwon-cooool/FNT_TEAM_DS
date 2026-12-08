@@ -215,6 +215,13 @@ def show_day_as_detail_dialog(target_date, day_rows: list):
   )
 
 
+def escape_markdown_line(text: str) -> str:
+  """Streamlit 버튼 마크다운 렌더링 시 특수문자가 의도치 않게 변환되지 않도록 이스케이프합니다."""
+  if not text or text == "\u00A0":
+    return "\u00A0"
+  return re.sub(r"([\\`*_{}\[\]()#+\-.!~|])", r"\\\1", text)
+
+
 def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
   """최근 30일(end_date - 29일 ~ end_date)의 AS 일지를 일~토 달력 그리드로 출력하고 카드 자체를 클릭하면 팝업을 띄웁니다."""
   start_date = end_date - timedelta(days=29)
@@ -241,7 +248,7 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
       <style>
       :root {
           --as-card-font-size: 11px;
-          --as-card-height: 128px;
+          --as-card-height: 118px;
       }
       .as-cal-header-wrap {
           margin-bottom: 14px;
@@ -261,14 +268,14 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           border-radius: 8px;
           margin-bottom: 10px;
       }
-      /* 달력 그리드 내 카드 버튼: 고정 크기, 좌측 정렬, 줄바꿈 없는 한 줄 말줄임(...) */
+      /* 달력 그리드 내 카드 버튼: 고정 높이, 좌측 정렬, overflow 차단 */
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button {
           height: var(--as-card-height) !important;
           min-height: var(--as-card-height) !important;
           max-height: var(--as-card-height) !important;
           width: 100% !important;
           border-radius: 8px !important;
-          padding: 8px 10px !important;
+          padding: 8px 9px !important;
           display: flex !important;
           flex-direction: column !important;
           align-items: flex-start !important;
@@ -282,29 +289,28 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           overflow: hidden !important;
       }
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div,
-      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div > div,
-      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button p {
+      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div > div {
           width: 100% !important;
           text-align: left !important;
           margin: 0 !important;
           overflow: hidden !important;
       }
-      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div {
-          display: flex !important;
-          flex-direction: column !important;
-          justify-content: flex-start !important;
-          gap: 3px !important;
-      }
-      .as-card-line {
+      /* 마크다운 줄바꿈(  \\n)으로 생성된 4개의 개별 <p> 줄: 각각 한 줄 말줄임(...) 적용 */
+      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button p {
           display: block !important;
           width: 100% !important;
+          max-width: 100% !important;
+          margin: 0 0 2px 0 !important;
+          padding: 0 !important;
+          text-align: left !important;
           white-space: nowrap !important;
           overflow: hidden !important;
           text-overflow: ellipsis !important;
-          text-align: left !important;
           font-size: var(--as-card-font-size) !important;
-          line-height: 1.35 !important;
-          min-height: calc(var(--as-card-font-size) * 1.35) !important;
+          line-height: 1.4 !important;
+      }
+      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button p:last-child {
+          margin-bottom: 0 !important;
       }
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button:hover {
           background-color: #f8fafc !important;
@@ -341,10 +347,10 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
 
               const widthScale = w / 1440;
               const heightScale = h / 860;
-              const combinedScale = Math.min(widthScale, Math.pow(heightScale, 0.75));
+              const combinedScale = Math.min(widthScale, Math.pow(heightScale, 0.7));
 
-              const fontPx = Math.max(9.5, Math.min(12.0, 11.2 * combinedScale));
-              const cardHeight = Math.round(Math.max(116, Math.min(140, 128 * Math.max(0.9, Math.min(1.1, combinedScale)))));
+              const fontPx = Math.max(8.5, Math.min(11.8, 11.2 * combinedScale));
+              const cardHeight = Math.round(Math.max(102, Math.min(132, 118 * Math.max(0.86, Math.min(1.12, combinedScale)))));
 
               parentDoc.documentElement.style.setProperty(
                   '--as-card-font-size',
@@ -412,17 +418,36 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           is_today = d_item == today_date
           day_prefix = "☀️ " if is_today else ""
 
-          # 4줄 고정 순서:
+          # 고정 순서 4줄 (각 줄은 독립된 단락으로 분리되어 한 줄씩 ellipsis 처리됨)
           # 1: 일자(총 N건)
           # 2: 건물명
           # 3: 건물명
           # 4: +N건 더 있음(3건 이상 되는 경우 출력)
-          line1 = f"{day_prefix}{d_item.strftime('%m/%d')}(총 {cnt}건)"
-          b1 = clean_cell(items[0].get("건물명", "")) or "건물미상" if cnt >= 1 else "\u00A0"
-          b2 = clean_cell(items[1].get("건물명", "")) or "건물미상" if cnt >= 2 else "\u00A0"
-          line4 = f"+{cnt - 2}건 더 있음" if cnt >= 3 else "\u00A0"
+          line1 = escape_markdown_line(
+              f"{day_prefix}{d_item.strftime('%m/%d')}(총 {cnt}건)"
+          )
+          line2 = (
+              escape_markdown_line(
+                  clean_cell(items[0].get("건물명", "")) or "건물미상"
+              )
+              if cnt >= 1
+              else "\u00A0"
+          )
+          line3 = (
+              escape_markdown_line(
+                  clean_cell(items[1].get("건물명", "")) or "건물미상"
+              )
+              if cnt >= 2
+              else "\u00A0"
+          )
+          line4 = (
+              escape_markdown_line(f"+{cnt - 2}건 더 있음")
+              if cnt >= 3
+              else "\u00A0"
+          )
 
-          card_text = "\n".join([line1, b1, b2, line4])
+          # 빈 줄 두 개(\n\n)로 구분하면 Streamlit 버튼 마크다운이 각각 독립된 <p> 블록으로 렌더링함
+          card_text = "\n\n".join([line1, line2, line3, line4])
           btn_type = "secondary" if cnt > 0 else "tertiary"
 
           if st.button(
@@ -432,44 +457,6 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
               use_container_width=True,
           ):
             show_day_as_detail_dialog(d_item, items)
-
-  # 각 카드 버튼 내부 텍스트 라인을 개별 한 줄(...) 요소로 감싸 줄바꿈을 방지
-  components.html(
-      """
-      <script>
-      (function() {
-          const parentDoc = window.parent.document;
-
-          function formatCalendarCardLines() {
-              const buttons = parentDoc.querySelectorAll('[data-testid="stHorizontalBlock"] [data-testid="stButton"] > button');
-              buttons.forEach((btn) => {
-                  const p = btn.querySelector('p');
-                  if (!p) return;
-                  const raw = btn.dataset.rawLines || p.innerText;
-                  if (!btn.dataset.rawLines) {
-                      btn.dataset.rawLines = raw;
-                  }
-                  const lines = raw.split('\\n');
-                  if (lines.length === 4 && !p.querySelector('.as-card-line')) {
-                      p.innerHTML = lines.map((line) => {
-                          const safe = line
-                              .replace(/&/g, '&amp;')
-                              .replace(/</g, '&lt;')
-                              .replace(/>/g, '&gt;');
-                          return `<span class="as-card-line">${safe}</span>`;
-                      }).join('');
-                  }
-              });
-          }
-
-          formatCalendarCardLines();
-          setTimeout(formatCalendarCardLines, 100);
-          setTimeout(formatCalendarCardLines, 400);
-      })();
-      </script>
-      """,
-      height=0,
-  )
 
 
 def is_general_row_number_series(series: pd.Series) -> bool:
