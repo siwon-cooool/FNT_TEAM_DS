@@ -215,14 +215,6 @@ def show_day_as_detail_dialog(target_date, day_rows: list):
   )
 
 
-def shorten_building_name(name: str, max_len: int = 13) -> str:
-  """건물명을 지정된 최대 글자 수에 맞춰 축약합니다."""
-  s = clean_cell(name) or "건물미상"
-  if max_len <= 0 or len(s) <= max_len:
-    return s
-  return s[:max_len] + "…"
-
-
 def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
   """최근 30일(end_date - 29일 ~ end_date)의 AS 일지를 일~토 달력 그리드로 출력하고 카드 자체를 클릭하면 팝업을 띄웁니다."""
   start_date = end_date - timedelta(days=29)
@@ -248,8 +240,8 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
       """
       <style>
       :root {
-          --as-card-font-size: 11.5px;
-          --as-card-height: 122px;
+          --as-card-font-size: 11px;
+          --as-card-height: 128px;
       }
       .as-cal-header-wrap {
           margin-bottom: 14px;
@@ -269,7 +261,7 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           border-radius: 8px;
           margin-bottom: 10px;
       }
-      /* 달력 그리드 내 카드 버튼: 고정 크기 및 확실한 좌측 정렬 + 동적 폰트 크기 */
+      /* 달력 그리드 내 카드 버튼: 고정 크기, 좌측 정렬, 줄바꿈 없는 한 줄 말줄임(...) */
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button {
           height: var(--as-card-height) !important;
           min-height: var(--as-card-height) !important;
@@ -282,26 +274,37 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           align-items: flex-start !important;
           justify-content: flex-start !important;
           text-align: left !important;
-          line-height: 1.32 !important;
-          font-size: var(--as-card-font-size) !important;
-          font-weight: 500 !important;
           background-color: #ffffff !important;
           border: 1px solid #e2e8f0 !important;
           color: #475569 !important;
           box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
           margin-bottom: 10px !important;
+          overflow: hidden !important;
       }
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div,
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div > div,
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button p {
           width: 100% !important;
           text-align: left !important;
-          font-size: var(--as-card-font-size) !important;
-          white-space: pre-line !important;
-          text-overflow: ellipsis !important;
-          overflow: hidden !important;
-          word-break: break-all !important;
           margin: 0 !important;
+          overflow: hidden !important;
+      }
+      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div {
+          display: flex !important;
+          flex-direction: column !important;
+          justify-content: flex-start !important;
+          gap: 3px !important;
+      }
+      .as-card-line {
+          display: block !important;
+          width: 100% !important;
+          white-space: nowrap !important;
+          overflow: hidden !important;
+          text-overflow: ellipsis !important;
+          text-align: left !important;
+          font-size: var(--as-card-font-size) !important;
+          line-height: 1.35 !important;
+          min-height: calc(var(--as-card-font-size) * 1.35) !important;
       }
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button:hover {
           background-color: #f8fafc !important;
@@ -324,7 +327,7 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
       unsafe_allow_html=True,
   )
 
-  # 브라우저 가로·세로 크기 변경에 따라 --as-card-font-size 및 카드 높이를 자동 조정
+  # 브라우저 가로·세로 크기 변경에 따라 폰트 크기와 카드 높이를 자동 조정
   components.html(
       """
       <script>
@@ -332,40 +335,37 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           const parentWin = window.parent;
           const parentDoc = parentWin.document;
 
-          function updateCardFontScale() {
+          function updateCardDimensions() {
               const w = parentWin.innerWidth || 1280;
               const h = parentWin.innerHeight || 800;
 
-              // 가로폭과 세로높이 비율을 함께 반영해 폰트 크기 산출 (9.5px ~ 12.5px)
               const widthScale = w / 1440;
               const heightScale = h / 860;
               const combinedScale = Math.min(widthScale, Math.pow(heightScale, 0.75));
-              const rawFontPx = 11.8 * combinedScale;
-              const clampedFontPx = Math.max(9.5, Math.min(12.5, rawFontPx));
 
-              const rawCardHeight = 122 * Math.max(0.85, Math.min(1.12, combinedScale));
-              const clampedCardHeight = Math.round(rawCardHeight);
+              const fontPx = Math.max(9.5, Math.min(12.0, 11.2 * combinedScale));
+              const cardHeight = Math.round(Math.max(116, Math.min(140, 128 * Math.max(0.9, Math.min(1.1, combinedScale)))));
 
               parentDoc.documentElement.style.setProperty(
                   '--as-card-font-size',
-                  clampedFontPx.toFixed(2) + 'px'
+                  fontPx.toFixed(2) + 'px'
               );
               parentDoc.documentElement.style.setProperty(
                   '--as-card-height',
-                  clampedCardHeight + 'px'
+                  cardHeight + 'px'
               );
           }
 
-          updateCardFontScale();
+          updateCardDimensions();
           parentWin.removeEventListener('resize', parentWin.__asCardResizeHandler || (() => {}));
-          parentWin.__asCardResizeHandler = updateCardFontScale;
-          parentWin.addEventListener('resize', updateCardFontScale);
+          parentWin.__asCardResizeHandler = updateCardDimensions;
+          parentWin.addEventListener('resize', updateCardDimensions);
 
           if (parentWin.__asCardResizeObserver) {
               parentWin.__asCardResizeObserver.disconnect();
           }
           if (typeof ResizeObserver !== 'undefined') {
-              const ro = new ResizeObserver(updateCardFontScale);
+              const ro = new ResizeObserver(updateCardDimensions);
               ro.observe(parentDoc.documentElement);
               if (parentDoc.body) {
                   ro.observe(parentDoc.body);
@@ -411,17 +411,18 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           cnt = len(items)
           is_today = d_item == today_date
           day_prefix = "☀️ " if is_today else ""
-          date_str = f"{day_prefix}{d_item.strftime('%m/%d')}"
 
-          # 5줄 고정 구조: [일자, 총 N건, 건물명1, 건물명2, +N건 더 있음]
-          buildings = [
-              shorten_building_name(r.get("건물명", ""), 13) for r in items
-          ]
-          b1 = buildings[0] if len(buildings) >= 1 else " "
-          b2 = buildings[1] if len(buildings) >= 2 else " "
-          extra_line = f"+{cnt - 2}건 더 있음" if cnt > 2 else " "
+          # 4줄 고정 순서:
+          # 1: 일자(총 N건)
+          # 2: 건물명
+          # 3: 건물명
+          # 4: +N건 더 있음(3건 이상 되는 경우 출력)
+          line1 = f"{day_prefix}{d_item.strftime('%m/%d')}(총 {cnt}건)"
+          b1 = clean_cell(items[0].get("건물명", "")) or "건물미상" if cnt >= 1 else "\u00A0"
+          b2 = clean_cell(items[1].get("건물명", "")) or "건물미상" if cnt >= 2 else "\u00A0"
+          line4 = f"+{cnt - 2}건 더 있음" if cnt >= 3 else "\u00A0"
 
-          card_text = "\n".join([date_str, f"총 {cnt}건", b1, b2, extra_line])
+          card_text = "\n".join([line1, b1, b2, line4])
           btn_type = "secondary" if cnt > 0 else "tertiary"
 
           if st.button(
@@ -431,6 +432,44 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
               use_container_width=True,
           ):
             show_day_as_detail_dialog(d_item, items)
+
+  # 각 카드 버튼 내부 텍스트 라인을 개별 한 줄(...) 요소로 감싸 줄바꿈을 방지
+  components.html(
+      """
+      <script>
+      (function() {
+          const parentDoc = window.parent.document;
+
+          function formatCalendarCardLines() {
+              const buttons = parentDoc.querySelectorAll('[data-testid="stHorizontalBlock"] [data-testid="stButton"] > button');
+              buttons.forEach((btn) => {
+                  const p = btn.querySelector('p');
+                  if (!p) return;
+                  const raw = btn.dataset.rawLines || p.innerText;
+                  if (!btn.dataset.rawLines) {
+                      btn.dataset.rawLines = raw;
+                  }
+                  const lines = raw.split('\\n');
+                  if (lines.length === 4 && !p.querySelector('.as-card-line')) {
+                      p.innerHTML = lines.map((line) => {
+                          const safe = line
+                              .replace(/&/g, '&amp;')
+                              .replace(/</g, '&lt;')
+                              .replace(/>/g, '&gt;');
+                          return `<span class="as-card-line">${safe}</span>`;
+                      }).join('');
+                  }
+              });
+          }
+
+          formatCalendarCardLines();
+          setTimeout(formatCalendarCardLines, 100);
+          setTimeout(formatCalendarCardLines, 400);
+      })();
+      </script>
+      """,
+      height=0,
+  )
 
 
 def is_general_row_number_series(series: pd.Series) -> bool:
