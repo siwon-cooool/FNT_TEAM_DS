@@ -40,12 +40,32 @@ def get_logo_file_path():
 
 
 def render_sidebar_logo():
-  """왼쪽 사이드바 최상단에 원본 로고 이미지를 출력합니다."""
+  """왼쪽 사이드바 최상단 여백을 최소화하여 원본 로고 이미지를 출력합니다."""
   st.sidebar.markdown(
       """
       <style>
       [data-testid="stSidebar"] > div:first-child {
-          padding-top: 1.2rem;
+          padding-top: 0.25rem !important;
+      }
+      [data-testid="stSidebarHeader"] {
+          height: 1.5rem !important;
+          min-height: 1.5rem !important;
+          padding-top: 0.2rem !important;
+          padding-bottom: 0 !important;
+          margin-bottom: 0 !important;
+      }
+      [data-testid="stSidebarContent"],
+      [data-testid="stSidebarUserContent"] {
+          padding-top: 0 !important;
+          margin-top: -0.35rem !important;
+      }
+      [data-testid="stSidebar"] [data-testid="stImage"] {
+          margin-top: 0 !important;
+          margin-bottom: 0.15rem !important;
+      }
+      [data-testid="stSidebar"] hr {
+          margin-top: 0.35rem !important;
+          margin-bottom: 0.55rem !important;
       }
       </style>
       """,
