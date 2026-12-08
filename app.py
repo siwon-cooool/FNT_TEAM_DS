@@ -1,12 +1,9 @@
-import base64
 from datetime import datetime, timedelta
-from io import BytesIO
 from pathlib import Path
 import re
 import sqlite3
 import urllib.parse
 import pandas as pd
-from PIL import Image
 import streamlit as st
 import streamlit.components.v1 as components
 
@@ -15,7 +12,7 @@ st.set_page_config(
     page_title="F&T홀딩스 DS개발팀 그룹웨어", page_icon="🖥️", layout="wide"
 )
 
-# --- 2. 공유문서 및 로고 설정 ---
+# --- 2. 공유문서 및 로고 경로 설정 ---
 INSTALL_SHEET_ID = "12-GkUyvORMFkPenI5OdGQnUbVZKHGDsp4g6zgKqapEg"
 MATERIAL_SHEET_ID = "1KTOuJoxxBIVM6rCL3PrQgkt7jwd4vK-kI7v4O-9aK0E"
 PROCUREMENT_SHEET_ID = "1HaSkhrMVXaxtRe7q7o__qq0dd1ggRwWGfL4iwLslcP4"
@@ -24,133 +21,43 @@ FNT_SERIAL_COL = "F&T 일련번호"
 FNT_SERIAL_GUIDE = "[인치/0/생산년도/월/순번]"
 
 
-def build_embedded_logo_data_uri() -> str:
-  """로고 파일이 있으면 우선 사용하고, 없으면 내장 로고 이미지를 생성하여 Data URI로 반환합니다."""
+def get_logo_file_path():
+  """app.py와 같은 폴더(또는 하위 폴더)에 있는 원본 로고 파일을 찾습니다."""
   base_dir = Path(__file__).resolve().parent
-  file_candidates = [
+  candidates = [
+      base_dir / "fnt_logo.jpg",
       base_dir / "F&T 로고 정방형.jpg",
+      base_dir / "F&T 로고 정방형_2.jpg",
+      base_dir / "assets" / "fnt_logo.jpg",
       base_dir / "assets" / "F&T 로고 정방형.jpg",
-      base_dir / "images" / "F&T 로고 정방형.jpg",
+      Path("fnt_logo.jpg"),
       Path("F&T 로고 정방형.jpg"),
   ]
-  for path in file_candidates:
-    if path.exists():
-      raw_bytes = path.read_bytes()
-      encoded = base64.b64encode(raw_bytes).decode("ascii")
-      return f"data:image/jpeg;base64,{encoded}"
-
-  # 정방형 로고 캔버스(600x600) 생성: 상단 그라데이션 원형 + 곡선 'f' 심볼 + F&T HOLDINGS + (주)에프앤티홀딩스
-  size = 600
-  img = Image.new("RGB", (size, size), "#ffffff")
-  mask = Image.new("L", (size, size), 0)
-
-  cx, cy, r = 300, 215, 118
-  for y in range(cy - r - 2, cy + r + 3):
-    for x in range(cx - r - 2, cx + r + 3):
-      dx = x - cx
-      dy = y - cy
-      if dx * dx + dy * dy <= r * r:
-        # 좌상단 청록(#48b5c4) -> 우하단 블루(#2789d6) 그라데이션
-        t = max(0.0, min(1.0, ((dx + r) / (2 * r)) * 0.65 + ((dy + r) / (2 * r)) * 0.35))
-        red = int(72 * (1 - t) + 39 * t)
-        green = int(181 * (1 - t) + 137 * t)
-        blue = int(196 * (1 - t) + 214 * t)
-        img.putpixel((x, y), (red, green, blue))
-        mask.putpixel((x, y), 255)
-
-  # 흰색 수평선 및 세련된 'f' 곡선 형태 합성
-  symbol = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-  for y in range(cy - r, cy + r + 1):
-    for x in range(cx - r, cx + r + 1):
-      dx = x - cx
-      dy = y - cy
-      if dx * dx + dy * dy > r * r:
-        continue
-
-      # 중앙 수평 컷라인
-      if abs(dy) <= 5:
-        symbol.putpixel((x, y), (255, 255, 255, 255))
-        continue
-
-      # 상단 후크(오른쪽으로 휘어지는 곡선)
-      if -95 <= dy <= -25:
-        u = (dy + 95) / 70.0
-        hook_x = cx - 8 + (u ** 1.6) * 56
-        thickness = 12 * (0.45 + 0.55 * u)
-        if abs(x - hook_x) <= thickness:
-          symbol.putpixel((x, y), (255, 255, 255, 255))
-
-      # 중앙 사선 줄기
-      if -45 <= dy <= 85:
-        t_stem = (dy + 45) / 130.0
-        stem_x = cx + 12 - t_stem * 44
-        thickness = 13 + 3 * t_stem
-        if abs(x - stem_x) <= thickness:
-          symbol.putpixel((x, y), (255, 255, 255, 255))
-
-      # 하단 꼬리(왼쪽 아래로 휘어지는 곡선)
-      if 65 <= dy <= 115:
-        v = (dy - 65) / 50.0
-        tail_x = cx - 32 - (v ** 1.4) * 28
-        thickness = 14 * (1.0 - 0.55 * v)
-        if abs(x - tail_x) <= thickness:
-          symbol.putpixel((x, y), (255, 255, 255, 255))
-
-  img_rgba = img.convert("RGBA")
-  composed = Image.alpha_composite(img_rgba, symbol).convert("RGB")
-
-  buf = BytesIO()
-  composed.save(buf, format="JPEG", quality=92)
-  encoded = base64.b64encode(buf.getvalue()).decode("ascii")
-  return f"data:image/jpeg;base64,{encoded}"
+  for path in candidates:
+    if path.exists() and path.is_file():
+      return str(path)
+  return None
 
 
 def render_sidebar_logo():
-  """왼쪽 사이드바 최상단에 F&T HOLDINGS 로고를 출력합니다."""
-  logo_uri = build_embedded_logo_data_uri()
+  """왼쪽 사이드바 최상단에 원본 로고 이미지를 출력합니다."""
   st.sidebar.markdown(
-      f"""
+      """
       <style>
-      [data-testid="stSidebar"] > div:first-child {{
+      [data-testid="stSidebar"] > div:first-child {
           padding-top: 1.2rem;
-      }}
-      .fnt-sidebar-logo-card {{
-          background-color: #ffffff;
-          border: 1px solid #e2e8f0;
-          border-radius: 10px;
-          padding: 10px 12px 8px 12px;
-          margin-bottom: 12px;
-          text-align: center;
-      }}
-      .fnt-sidebar-logo-card img {{
-          width: 148px;
-          max-width: 100%;
-          height: auto;
-          display: block;
-          margin: 0 auto 4px auto;
-      }}
-      .fnt-sidebar-brand-title {{
-          font-size: 13px;
-          font-weight: 700;
-          color: #4b5563;
-          letter-spacing: 0.4px;
-          line-height: 1.25;
-      }}
-      .fnt-sidebar-brand-sub {{
-          font-size: 11.5px;
-          font-weight: 600;
-          color: #1f2937;
-          line-height: 1.3;
-      }}
+      }
       </style>
-      <div class="fnt-sidebar-logo-card">
-          <img src="{logo_uri}" alt="F&amp;T HOLDINGS 로고" />
-          <div class="fnt-sidebar-brand-title">F&amp;T HOLDINGS</div>
-          <div class="fnt-sidebar-brand-sub">(주)에프앤티홀딩스</div>
-      </div>
       """,
       unsafe_allow_html=True,
   )
+  logo_path = get_logo_file_path()
+  if logo_path:
+    with st.sidebar:
+      col_l, col_c, col_r = st.columns([0.1, 0.8, 0.1])
+      with col_c:
+        st.image(logo_path, use_container_width=True)
+      st.markdown("---")
 
 
 # AS일지 공유문서의 '자재상태'를 제외한 연도별 시트 및 대표 연도 범위
