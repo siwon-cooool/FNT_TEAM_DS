@@ -8,7 +8,7 @@ import streamlit.components.v1 as components
 
 # --- 1. 페이지 설정 (반드시 최상단 위치) ---
 st.set_page_config(
-    page_title="디지털 사이니지 통합 관리 시스템", page_icon="🖥️", layout="wide"
+    page_title="F&T홀딩스 DS개발팀 그룹웨어", page_icon="🖥️", layout="wide"
 )
 
 # --- 2. 공유문서 연동 설정 ---
@@ -1127,11 +1127,7 @@ def render_top_row_filter(
 
 
 if check_password():
-  st.title("🖥️ 디지털 사이니지 통합 자산 및 AS 관리 시스템")
-  st.markdown(
-      "설치 현황, **TL(제조사)·FNT(조달청) 이원화 일련번호**, 그리고 AS"
-      " 이력을 통합 관리하는 웹 프로그램입니다."
-  )
+  st.title("F&T홀딩스 DS개발팀 그룹웨어")
 
   # --- 5. 사이드바 메인 메뉴 ---
   st.sidebar.markdown("### 📌 메인 메뉴")
@@ -1149,7 +1145,7 @@ if check_password():
   # [메뉴 1] 통합 현황 대시보드
   # ==============================================================================
   if menu == "📊 통합 현황 대시보드":
-    st.header("📊 업무용 공유 문서 통합 대시보드")
+    st.header("DS개발팀 업무 현황")
 
     today = datetime.today().date()
     default_start = today - timedelta(days=29)
