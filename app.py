@@ -202,6 +202,13 @@ def clean_cell(val) -> str:
   return re.sub(r"[ \t]+", " ", s).strip()
 
 
+def normalize_search_text(text: str) -> str:
+  """검색 비교를 위해 공백 및 법인 표기 차이를 정규화합니다."""
+  s = clean_cell(text).lower()
+  s = s.replace("㈜", "").replace("(주)", "").replace("주식회사", "")
+  return re.sub(r"\s+", "", s)
+
+
 def set_index_from_one(df: pd.DataFrame) -> pd.DataFrame:
   if df is None or df.empty:
     return df
@@ -362,7 +369,6 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           border-radius: 8px;
           margin-bottom: 10px;
       }
-      /* 달력 그리드 내 카드 버튼: 고정 높이, 좌측 정렬, overflow 차단 */
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button {
           height: var(--as-card-height) !important;
           min-height: var(--as-card-height) !important;
@@ -389,7 +395,6 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           margin: 0 !important;
           overflow: hidden !important;
       }
-      /* 마크다운 줄바꿈(  \\n)으로 생성된 4개의 개별 <p> 줄: 각각 한 줄 말줄임(...) 적용 */
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button p {
           display: block !important;
           width: 100% !important;
@@ -410,7 +415,6 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           background-color: #f8fafc !important;
           border-color: #cbd5e1 !important;
       }
-      /* AS 내역이 있는 카드(secondary 버튼): 붉은 테두리 + 푸른색 글씨 */
       [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button[kind="secondary"] {
           background-color: #ffffff !important;
           border: 2px solid #dc2626 !important;
@@ -427,7 +431,6 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
       unsafe_allow_html=True,
   )
 
-  # 브라우저 가로·세로 크기 변경에 따라 폰트 크기와 카드 높이를 자동 조정
   components.html(
       """
       <script>
@@ -478,7 +481,6 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
       height=0,
   )
 
-  # 요일 헤더 (일 ~ 토) 및 첫 주와의 여백
   st.markdown("<div class='as-cal-header-wrap'>", unsafe_allow_html=True)
   header_cols = st.columns(7)
   for idx, wname in enumerate(weekday_names):
@@ -491,7 +493,6 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
     )
   st.markdown("</div>", unsafe_allow_html=True)
 
-  # 일요일 시작 기준(0=일 ~ 6=토) 앞 빈칸 채우기
   first_sun_offset = (start_date.weekday() + 1) % 7
   grid_cells = [None] * first_sun_offset + all_days
   while len(grid_cells) % 7 != 0:
@@ -512,11 +513,6 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           is_today = d_item == today_date
           day_prefix = "☀️ " if is_today else ""
 
-          # 고정 순서 4줄 (각 줄은 독립된 단락으로 분리되어 한 줄씩 ellipsis 처리됨)
-          # 1: 일자(총 N건)
-          # 2: 건물명
-          # 3: 건물명
-          # 4: +N건 더 있음(3건 이상 되는 경우 출력)
           line1 = escape_markdown_line(
               f"{day_prefix}{d_item.strftime('%m/%d')}(총 {cnt}건)"
           )
@@ -540,7 +536,6 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
               else "\u00A0"
           )
 
-          # 빈 줄 두 개(\n\n)로 구분하면 Streamlit 버튼 마크다운이 각각 독립된 <p> 블록으로 렌더링함
           card_text = "\n\n".join([line1, line2, line3, line4])
           btn_type = "secondary" if cnt > 0 else "tertiary"
 
@@ -2138,9 +2133,14 @@ if check_password():
           )
 
         kw_clean = clean_cell(search_keyword)
-        if kw_clean:
+        kw_norm = normalize_search_text(kw_clean)
+
+        if kw_norm:
           matched_buildings = [
-              b for b in all_buildings_sorted if kw_clean.lower() in b.lower()
+              b
+              for b in all_buildings_sorted
+              if (kw_clean.lower() in b.lower())
+              or (kw_norm in normalize_search_text(b))
           ]
         else:
           matched_buildings = all_buildings_sorted
@@ -2150,7 +2150,7 @@ if check_password():
             selected_search_building = st.selectbox(
                 f"검색 일치 건물 목록 ({len(matched_buildings)}개소)",
                 options=matched_buildings,
-                key="ledger_search_match_select",
+                key=f"ledger_search_match_select_{kw_norm}",
             )
           else:
             selected_search_building = None
@@ -2158,18 +2158,22 @@ if check_password():
                 "검색 일치 건물 목록 (0개소)",
                 options=["일치하는 건물이 없습니다"],
                 disabled=True,
-                key="ledger_search_match_empty",
+                key=f"ledger_search_match_empty_{kw_norm}",
             )
 
-        if kw_clean and selected_search_building:
-          selected_b = selected_search_building
-          source_desc = f"전체 건물 검색('{kw_clean}') → {selected_b}"
+        if kw_norm:
+          if selected_search_building:
+            selected_b = selected_search_building
+            source_desc = f"전체 건물 검색('{kw_clean}') → {selected_b}"
+          else:
+            selected_b = all_buildings_sorted[0]
+            source_desc = (
+                f"검색어('{kw_clean}') 일치 항목 없음 → 전체 첫 번째"
+                f" 건물({selected_b})"
+            )
         elif selected_cat_building:
           selected_b = selected_cat_building
           source_desc = f"{selected_cat_label} → {selected_b}"
-        elif selected_search_building:
-          selected_b = selected_search_building
-          source_desc = f"전체 건물 → {selected_b}"
         else:
           selected_b = all_buildings_sorted[0]
           source_desc = f"전체 건물 → {selected_b}"
