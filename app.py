@@ -20,6 +20,18 @@ MONITOR_SIZE_COL = '모니터 사이즈( " )'
 FNT_SERIAL_COL = "F&T 일련번호"
 FNT_SERIAL_GUIDE = "[인치/0/생산년도/월/순번]"
 
+INSTALL_SHEET_MENUS = [
+    "오피스보드설치현황",
+    "구축설치현황",
+    "조달설치",
+    "ARI설치현황",
+    "칩방식설치현황",
+    "타래커피설치현황",
+    "전통시장설치현황",
+    "식자재설치현황",
+    "프로그램교체일정",
+]
+
 
 def get_logo_file_path():
   """app.py와 같은 폴더(또는 하위 폴더)에 있는 원본 로고 파일을 찾습니다."""
@@ -128,6 +140,14 @@ def build_column_config(df: pd.DataFrame) -> dict:
   wide_cols = {
       "발주처": 240,
       "건물명": 220,
+      "주소": 260,
+      "모니터 사이즈별 설치대수": 260,
+      "관리사무소 위치": 180,
+      "관리사무소 연락처": 160,
+      "방재실 위치": 180,
+      "방재실 연락처": 160,
+      "설치 특이사항": 260,
+      "기타사항": 240,
       "설치 위치": 150,
       "제조년월": 120,
       "기존 일련번호": 190,
@@ -1025,11 +1045,223 @@ def init_db():
         )
     """)
 
+  cursor.execute("""
+        CREATE TABLE IF NOT EXISTS building_management_ledger (
+            building_name TEXT PRIMARY KEY,
+            address TEXT,
+            mgmt_office_loc TEXT,
+            mgmt_office_tel TEXT,
+            disaster_center_loc TEXT,
+            disaster_center_tel TEXT,
+            special_notes TEXT,
+            misc_notes TEXT,
+            updated_at TEXT
+        )
+    """)
+
   conn.commit()
   conn.close()
 
 
 init_db()
+
+
+def parse_install_count_num(val) -> int:
+  s = clean_cell(val)
+  if not s:
+    return 0
+  m = re.search(r"\d+", s.replace(",", ""))
+  return int(m.group(0)) if m else 0
+
+
+def extract_size_tokens_from_row(row_dict: dict) -> list:
+  """행에서 모니터 사이즈/규격 문자열 후보를 추출합니다."""
+  found = []
+  size_col_keys = [
+      k
+      for k in row_dict.keys()
+      if any(token in k for token in ["모니터", "사이즈", "인치", "규격", "품목"])
+  ]
+  for k in size_col_keys:
+    v = clean_cell(row_dict.get(k, ""))
+    if v:
+      found.append(v)
+
+  # 비고 열에 '55인치', '32"', '셋탑' 등 사이즈 힌트가 명시된 경우 보조 추출
+  for k, v in row_dict.items():
+    if k.startswith("비고") or k == "프로그램":
+      s = clean_cell(v)
+      if s:
+        for m in re.findall(r'(?:\d{2}(?:\.\d)?\s*(?:인치|"))|셋톱박스|셋탑', s):
+          found.append(m.strip())
+  return found
+
+
+def normalize_size_label(raw_label: str) -> str:
+  s = clean_cell(raw_label)
+  if not s:
+    return ""
+  if "셋톱" in s or "셋탑" in s:
+    return "셋톱/기타"
+  m_inch = re.search(r"(\d{2}(?:\.\d)?)\s*(?:인치|\")", s)
+  if m_inch:
+    return f'{m_inch.group(1)}"'
+  if re.fullmatch(r"\d{2}(?:\.\d)?", s):
+    return f'{s}"'
+  return s
+
+
+def build_building_ledger_df() -> pd.DataFrame:
+  """설치현황 공유문서 및 로컬 데이터를 건물명 기준으로 집계해 건물별 관리대장 표를 생성합니다."""
+  conn = sqlite3.connect(DB_NAME)
+  df_local_inst = pd.read_sql(
+      "SELECT * FROM installation_local_additions WHERE TRIM(COALESCE(building_name, '')) != ''",
+      conn,
+  ).fillna("")
+  df_ledger_saved = pd.read_sql(
+      "SELECT * FROM building_management_ledger",
+      conn,
+  ).fillna("")
+  conn.close()
+
+  saved_map = {}
+  if not df_ledger_saved.empty:
+    for _, srow in df_ledger_saved.iterrows():
+      b_key = clean_cell(srow.get("building_name", ""))
+      if b_key:
+        saved_map[b_key] = {
+            "address": clean_cell(srow.get("address", "")),
+            "mgmt_office_loc": clean_cell(srow.get("mgmt_office_loc", "")),
+            "mgmt_office_tel": clean_cell(srow.get("mgmt_office_tel", "")),
+            "disaster_center_loc": clean_cell(
+                srow.get("disaster_center_loc", "")
+            ),
+            "disaster_center_tel": clean_cell(
+                srow.get("disaster_center_tel", "")
+            ),
+            "special_notes": clean_cell(srow.get("special_notes", "")),
+            "misc_notes": clean_cell(srow.get("misc_notes", "")),
+        }
+
+  building_agg = {}
+
+  def ensure_building(b_name: str):
+    if b_name not in building_agg:
+      building_agg[b_name] = {
+          "건물명": b_name,
+          "sheets": [],
+          "regions": [],
+          "total_count": 0,
+          "size_counts": {},
+          "sheet_notes": [],
+      }
+    return building_agg[b_name]
+
+  def ingest_row(b_name: str, sheet_label: str, row_dict: dict):
+    b_clean = clean_cell(b_name)
+    if not b_clean or b_clean in ["합계", "총계", "소계", "계"] or re.fullmatch(
+        r"\d+", b_clean
+    ):
+      return
+    entry = ensure_building(b_clean)
+    if sheet_label and sheet_label not in entry["sheets"]:
+      entry["sheets"].append(sheet_label)
+
+    # 주소/지역 후보 수집
+    addr_parts = []
+    for col_k in ["주소", "소재지", "지역1", "지역2", "설치 위치"]:
+      val_c = clean_cell(row_dict.get(col_k, ""))
+      if val_c and val_c not in addr_parts:
+        addr_parts.append(val_c)
+    if addr_parts:
+      combined_addr = " ".join(addr_parts)
+      if combined_addr not in entry["regions"]:
+        entry["regions"].append(combined_addr)
+
+    cnt = parse_install_count_num(
+        row_dict.get("설치대수", row_dict.get("대수", ""))
+    )
+    if cnt <= 0:
+      cnt = 1
+    entry["total_count"] += cnt
+
+    raw_sizes = extract_size_tokens_from_row(row_dict)
+    norm_sizes = [normalize_size_label(sz) for sz in raw_sizes]
+    norm_sizes = [sz for sz in norm_sizes if sz]
+    if norm_sizes:
+      per_sz = max(1, cnt // len(norm_sizes))
+      rem = cnt - per_sz * len(norm_sizes)
+      for idx_sz, sz_label in enumerate(norm_sizes):
+        add_c = per_sz + (1 if idx_sz < rem else 0)
+        entry["size_counts"][sz_label] = (
+            entry["size_counts"].get(sz_label, 0) + add_c
+        )
+    else:
+      entry["size_counts"]["미기재"] = entry["size_counts"].get("미기재", 0) + cnt
+
+    for k, v in row_dict.items():
+      if k.startswith("비고"):
+        note_s = clean_cell(v)
+        if note_s and note_s not in entry["sheet_notes"]:
+          entry["sheet_notes"].append(f"[{sheet_label}] {note_s}")
+
+  for sname in INSTALL_SHEET_MENUS:
+    df_s = load_google_sheet_by_name(sname, INSTALL_SHEET_ID)
+    if df_s is not None and not df_s.empty and "건물명" in df_s.columns:
+      for _, r in df_s.iterrows():
+        r_dict = r.to_dict()
+        ingest_row(r_dict.get("건물명", ""), sname, r_dict)
+
+  if not df_local_inst.empty:
+    for _, lr in df_local_inst.iterrows():
+      ingest_row(
+          lr.get("building_name", ""),
+          clean_cell(lr.get("category", "")) or "로컬추가",
+          {
+              "지역1": lr.get("region_1", ""),
+              "지역2": lr.get("region_2", ""),
+              "설치대수": lr.get("install_count", ""),
+              "프로그램": lr.get("program", ""),
+              "비고": lr.get("notes", ""),
+          },
+      )
+
+  for b_key, s_info in saved_map.items():
+    ensure_building(b_key)
+
+  rows_out = []
+  for b_name in sorted(building_agg.keys()):
+    info = building_agg[b_name]
+    saved = saved_map.get(b_name, {})
+
+    auto_addr = info["regions"][0] if info["regions"] else ""
+    final_addr = saved.get("address") or auto_addr
+
+    size_items_sorted = sorted(
+        info["size_counts"].items(),
+        key=lambda x: (-x[1], x[0]),
+    )
+    size_summary = ", ".join(
+        [f"{k} {v}대" for k, v in size_items_sorted if v > 0]
+    )
+
+    auto_special = " / ".join(info["sheet_notes"][:3])
+    final_special = saved.get("special_notes") or auto_special
+
+    rows_out.append({
+        "건물명": b_name,
+        "주소": final_addr,
+        "총 설치대수": f"{info['total_count']}대",
+        "모니터 사이즈별 설치대수": size_summary,
+        "관리사무소 위치": saved.get("mgmt_office_loc", ""),
+        "관리사무소 연락처": saved.get("mgmt_office_tel", ""),
+        "방재실 위치": saved.get("disaster_center_loc", ""),
+        "방재실 연락처": saved.get("disaster_center_tel", ""),
+        "설치 특이사항": final_special,
+        "기타사항": saved.get("misc_notes", ""),
+    })
+
+  return set_index_from_one(pd.DataFrame(rows_out))
 
 
 def get_as_logs_for_period(start_date, end_date) -> pd.DataFrame:
@@ -1200,6 +1432,7 @@ if check_password():
           "📝 현장 AS 일지",
           "📦 자산관리",
           "🏢 설치이력관리",
+          "🏛️ 건물별 관리대장",
       ],
   )
 
@@ -1692,21 +1925,11 @@ if check_password():
   elif menu == "🏢 설치이력관리":
     st.header("🏢 설치이력관리 (설치현황 공유문서 실시간 연동)")
 
-    SHEET_MENUS = [
-        "오피스보드설치현황",
-        "구축설치현황",
-        "조달설치",
-        "ARI설치현황",
-        "칩방식설치현황",
-        "타래커피설치현황",
-        "전통시장설치현황",
-        "식자재설치현황",
-        "프로그램교체일정",
-    ]
-
     st.sidebar.markdown("---")
     st.sidebar.markdown("### 📂 설치이력관리")
-    selected_sheet = st.sidebar.radio("하부 시트를 선택하세요:", SHEET_MENUS)
+    selected_sheet = st.sidebar.radio(
+        "하부 시트를 선택하세요:", INSTALL_SHEET_MENUS
+    )
 
     col_title, col_btn = st.columns([4, 1])
     with col_title:
@@ -1834,3 +2057,161 @@ if check_password():
             st.success("✅ 추가되었습니다! 목록 탭에서 바로 확인됩니다.")
           else:
             st.warning("⚠️ 건물명은 필수 입력 항목입니다.")
+
+  # ==============================================================================
+  # [메뉴 5] 건물별 관리대장
+  # ==============================================================================
+  elif menu == "🏛️ 건물별 관리대장":
+    col_title, col_btn = st.columns([4, 1])
+    with col_title:
+      st.header("🏛️ 건물별 관리대장")
+    with col_btn:
+      if st.button("🔄 공유문서 새로고침", key="refresh_building_ledger_sheet"):
+        st.cache_data.clear()
+        st.rerun()
+
+    st.markdown(
+        "설치현황 공유문서의 건물별 설치 내역을 집계하고, 건물별 주소·관리사무소/방재실"
+        " 정보 및 특이사항·기타 메모를 등록·관리합니다."
+    )
+
+    df_ledger = build_building_ledger_df()
+
+    tab_ledger_list, tab_ledger_edit = st.tabs(
+        [
+            f"📋 건물별 관리대장 목록 ({len(df_ledger)}개소)",
+            "✏️ 건물 상세정보 및 메모 등록/수정",
+        ]
+    )
+
+    with tab_ledger_list:
+      if not df_ledger.empty:
+        df_ledger_filtered = render_top_row_filter(
+            df_ledger,
+            "building_ledger",
+            allowed_cols=[
+                "건물명",
+                "주소",
+                "총 설치대수",
+                "모니터 사이즈별 설치대수",
+            ],
+        )
+        st.dataframe(
+            df_ledger_filtered,
+            use_container_width=True,
+            hide_index=False,
+            height=450,
+            column_config=build_column_config(df_ledger_filtered),
+        )
+      else:
+        st.info("집계된 건물별 관리대장 데이터가 없습니다.")
+
+    with tab_ledger_edit:
+      if not df_ledger.empty:
+        building_choices = df_ledger["건물명"].tolist()
+        selected_b = st.selectbox(
+            "관리대장을 입력·수정할 건물을 선택하세요:",
+            options=building_choices,
+            key="ledger_target_building",
+        )
+
+        cur_row = df_ledger[df_ledger["건물명"] == selected_b].iloc[0]
+
+        m_col1, m_col2, m_col3 = st.columns(3)
+        with m_col1:
+          st.metric("총 설치대수", clean_cell(cur_row.get("총 설치대수", "0대")))
+        with m_col2:
+          st.markdown("**모니터 사이즈별 설치대수**")
+          st.write(
+              clean_cell(cur_row.get("모니터 사이즈별 설치대수", "")) or "-"
+          )
+        with m_col3:
+          st.markdown("**기준 건물명**")
+          st.write(selected_b)
+
+        with st.form("building_ledger_form"):
+          f_addr = st.text_input(
+              "주소",
+              value=clean_cell(cur_row.get("주소", "")),
+              placeholder="예: 서울특별시 송파구 법원로11길 7",
+          )
+
+          c_off1, c_off2 = st.columns(2)
+          with c_off1:
+            f_office_loc = st.text_input(
+                "관리사무소 위치",
+                value=clean_cell(cur_row.get("관리사무소 위치", "")),
+                placeholder="예: B1층 / 1층 로비 옆",
+            )
+          with c_off2:
+            f_office_tel = st.text_input(
+                "관리사무소 연락처",
+                value=clean_cell(cur_row.get("관리사무소 연락처", "")),
+                placeholder="예: 02-1234-5678",
+            )
+
+          c_dis1, c_dis2 = st.columns(2)
+          with c_dis1:
+            f_disaster_loc = st.text_input(
+                "방재실 위치",
+                value=clean_cell(cur_row.get("방재실 위치", "")),
+                placeholder="예: B2층 중앙 통제실",
+            )
+          with c_dis2:
+            f_disaster_tel = st.text_input(
+                "방재실 연락처",
+                value=clean_cell(cur_row.get("방재실 연락처", "")),
+                placeholder="예: 02-1234-5679",
+            )
+
+          f_special = st.text_area(
+              "설치 특이사항",
+              value=clean_cell(cur_row.get("설치 특이사항", "")),
+              placeholder="승강기 점검시간, 출입증 발급 절차, 전원/네트워크 특이사항 등",
+              height=110,
+          )
+          f_misc = st.text_area(
+              "기타사항 메모",
+              value=clean_cell(cur_row.get("기타사항", "")),
+              placeholder="추가 메모 및 현장 참고사항 입력",
+              height=100,
+          )
+
+          if st.form_submit_button("건물 관리대장 저장하기"):
+            conn = sqlite3.connect(DB_NAME)
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                INSERT INTO building_management_ledger (
+                    building_name, address, mgmt_office_loc, mgmt_office_tel,
+                    disaster_center_loc, disaster_center_tel, special_notes,
+                    misc_notes, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(building_name) DO UPDATE SET
+                    address = excluded.address,
+                    mgmt_office_loc = excluded.mgmt_office_loc,
+                    mgmt_office_tel = excluded.mgmt_office_tel,
+                    disaster_center_loc = excluded.disaster_center_loc,
+                    disaster_center_tel = excluded.disaster_center_tel,
+                    special_notes = excluded.special_notes,
+                    misc_notes = excluded.misc_notes,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    selected_b,
+                    clean_cell(f_addr),
+                    clean_cell(f_office_loc),
+                    clean_cell(f_office_tel),
+                    clean_cell(f_disaster_loc),
+                    clean_cell(f_disaster_tel),
+                    f_special.strip(),
+                    f_misc.strip(),
+                    datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                ),
+            )
+            conn.commit()
+            conn.close()
+            st.success(f"✅ [{selected_b}] 관리대장이 저장되었습니다!")
+            st.rerun()
+      else:
+        st.info("등록·수정할 건물이 아직 없습니다.")
