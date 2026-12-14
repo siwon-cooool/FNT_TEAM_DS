@@ -32,15 +32,15 @@ INSTALL_SHEET_MENUS = [
     "프로그램교체일정",
 ]
 
-# 설치 지점 관리 첫 번째 드롭다운(설치 분류 선택) 옵션: 표시 라벨 -> 실제 공유문서 시트명
+# 설치지점관리 첫 번째 드롭다운(설치분류선택) 옵션: 표시 라벨 -> 실제 공유문서 시트명
 LEDGER_CATEGORY_OPTIONS = [
-    ("오피스보드설치", "오피스보드설치현황"),
+    ("오피스보드", "오피스보드설치현황"),
     ("구축설치", "구축설치현황"),
     ("조달설치", "조달설치"),
-    ("ARI보드설치", "ARI설치현황"),
+    ("ARI보드", "ARI설치현황"),
     ("칩방식설치", "칩방식설치현황"),
-    ("타래커피설치", "타래커피설치현황"),
-    ("전통시장설치", "전통시장설치현황"),
+    ("타래커피", "타래커피설치현황"),
+    ("전통시장", "전통시장설치현황"),
 ]
 LEDGER_LABEL_TO_SHEET = dict(LEDGER_CATEGORY_OPTIONS)
 LEDGER_CATEGORY_LABELS = [label for label, _ in LEDGER_CATEGORY_OPTIONS]
@@ -1124,7 +1124,7 @@ def normalize_size_label(raw_label: str) -> str:
 
 
 def build_building_ledger_data():
-  """설치현황 공유문서 및 로컬 데이터를 건물명 기준으로 집계해 설치 지점 관리 표와 분류별 건물 목록을 반환합니다."""
+  """설치현황 공유문서 및 로컬 데이터를 건물명 기준으로 집계해 설치지점관리 표와 분류별 건물 목록을 반환합니다."""
   conn = sqlite3.connect(DB_NAME)
   df_local_inst = pd.read_sql(
       "SELECT * FROM installation_local_additions WHERE TRIM(COALESCE(building_name, '')) != ''",
@@ -1452,7 +1452,7 @@ if check_password():
           "📝 현장 AS 일지",
           "📦 자산관리",
           "🏢 설치이력관리",
-          "🏛️ 설치 지점 관리",
+          "🏛️ 설치지점관리",
       ],
   )
 
@@ -2079,12 +2079,12 @@ if check_password():
             st.warning("⚠️ 건물명은 필수 입력 항목입니다.")
 
   # ==============================================================================
-  # [메뉴 5] 설치 지점 관리
+  # [메뉴 5] 설치지점관리
   # ==============================================================================
-  elif menu == "🏛️ 설치 지점 관리":
+  elif menu == "🏛️ 설치지점관리":
     col_title, col_btn = st.columns([4, 1])
     with col_title:
-      st.header("🏛️ 설치 지점 관리")
+      st.header("🏛️ 설치지점관리")
     with col_btn:
       if st.button("🔄 공유문서 새로고침", key="refresh_building_ledger_sheet"):
         st.cache_data.clear()
@@ -2095,7 +2095,7 @@ if check_password():
     tab_ledger_edit, tab_ledger_list = st.tabs(
         [
             "✏️ 건물 상세정보 및 메모 등록/수정",
-            f"📋 설치 지점 관리 목록 ({len(df_ledger)}개소)",
+            f"📋 설치지점관리 목록 ({len(df_ledger)}개소)",
         ]
     )
 
@@ -2103,11 +2103,11 @@ if check_password():
       if not df_ledger.empty:
         all_buildings_sorted = sorted(df_ledger["건물명"].tolist())
 
-        # 첫 번째 줄: [설치 분류 선택 드롭다운] + [선택 분류 건물 드롭다운]
+        # 첫 번째 줄: [설치분류선택 드롭다운] + [선택 분류 건물 드롭다운]
         sel_col1, sel_col2 = st.columns([1, 1.5])
         with sel_col1:
           selected_cat_label = st.selectbox(
-              "설치 분류 선택",
+              "설치분류선택",
               options=LEDGER_CATEGORY_LABELS,
               key="ledger_cat_label_select",
           )
@@ -2297,4 +2297,4 @@ if check_password():
             column_config=build_column_config(df_ledger_filtered),
         )
       else:
-        st.info("집계된 설치 지점 관리 데이터가 없습니다.")
+        st.info("집계된 설치지점관리 데이터가 없습니다.")
