@@ -32,6 +32,19 @@ INSTALL_SHEET_MENUS = [
     "프로그램교체일정",
 ]
 
+# 설치 지점 관리 첫 번째 드롭다운(설치 분류 선택) 옵션: 표시 라벨 -> 실제 공유문서 시트명
+LEDGER_CATEGORY_OPTIONS = [
+    ("오피스보드설치", "오피스보드설치현황"),
+    ("구축설치", "구축설치현황"),
+    ("조달설치", "조달설치"),
+    ("ARI보드설치", "ARI설치현황"),
+    ("칩방식설치", "칩방식설치현황"),
+    ("타래커피설치", "타래커피설치현황"),
+    ("전통시장설치", "전통시장설치현황"),
+]
+LEDGER_LABEL_TO_SHEET = dict(LEDGER_CATEGORY_OPTIONS)
+LEDGER_CATEGORY_LABELS = [label for label, _ in LEDGER_CATEGORY_OPTIONS]
+
 
 def get_logo_file_path():
   """app.py와 같은 폴더(또는 하위 폴더)에 있는 원본 로고 파일을 찾습니다."""
@@ -1111,7 +1124,7 @@ def normalize_size_label(raw_label: str) -> str:
 
 
 def build_building_ledger_data():
-  """설치현황 공유문서 및 로컬 데이터를 건물명 기준으로 집계해 설치 지점 관리 표와 시트별 건물 목록을 반환합니다."""
+  """설치현황 공유문서 및 로컬 데이터를 건물명 기준으로 집계해 설치 지점 관리 표와 분류별 건물 목록을 반환합니다."""
   conn = sqlite3.connect(DB_NAME)
   df_local_inst = pd.read_sql(
       "SELECT * FROM installation_local_additions WHERE TRIM(COALESCE(building_name, '')) != ''",
@@ -1143,7 +1156,8 @@ def build_building_ledger_data():
         }
 
   building_agg = {}
-  sheet_buildings = {sname: set() for sname in INSTALL_SHEET_MENUS}
+  sheet_to_label = {sname: label for label, sname in LEDGER_CATEGORY_OPTIONS}
+  category_buildings = {label: set() for label in LEDGER_CATEGORY_LABELS}
 
   def ensure_building(b_name: str):
     if b_name not in building_agg:
@@ -1167,8 +1181,9 @@ def build_building_ledger_data():
     if sheet_label:
       if sheet_label not in entry["sheets"]:
         entry["sheets"].append(sheet_label)
-      if sheet_label in sheet_buildings:
-        sheet_buildings[sheet_label].add(b_clean)
+      mapped_cat_label = sheet_to_label.get(sheet_label)
+      if mapped_cat_label:
+        category_buildings[mapped_cat_label].add(b_clean)
 
     addr_parts = []
     for col_k in ["주소", "소재지", "지역1", "지역2", "설치 위치"]:
@@ -1263,10 +1278,10 @@ def build_building_ledger_data():
         "기타사항": saved.get("misc_notes", ""),
     })
 
-  sheet_to_buildings_sorted = {
-      sname: sorted(list(bset)) for sname, bset in sheet_buildings.items()
+  category_to_buildings_sorted = {
+      label: sorted(list(bset)) for label, bset in category_buildings.items()
   }
-  return set_index_from_one(pd.DataFrame(rows_out)), sheet_to_buildings_sorted
+  return set_index_from_one(pd.DataFrame(rows_out)), category_to_buildings_sorted
 
 
 def get_as_logs_for_period(start_date, end_date) -> pd.DataFrame:
@@ -2075,12 +2090,7 @@ if check_password():
         st.cache_data.clear()
         st.rerun()
 
-    st.markdown(
-        "설치현황 공유문서의 건물별 설치 내역을 집계하고, 건물별 주소·관리사무소/방재실"
-        " 정보 및 특이사항·기타 메모를 등록·관리합니다."
-    )
-
-    df_ledger, sheet_to_buildings = build_building_ledger_data()
+    df_ledger, category_to_buildings = build_building_ledger_data()
 
     tab_ledger_edit, tab_ledger_list = st.tabs(
         [
@@ -2093,29 +2103,29 @@ if check_password():
       if not df_ledger.empty:
         all_buildings_sorted = sorted(df_ledger["건물명"].tolist())
 
-        # 첫 번째 줄: [설치이력관리 하위메뉴 드롭다운] + [선택 하위메뉴 건물 드롭다운]
+        # 첫 번째 줄: [설치 분류 선택 드롭다운] + [선택 분류 건물 드롭다운]
         sel_col1, sel_col2 = st.columns([1, 1.5])
         with sel_col1:
-          selected_cat_sheet = st.selectbox(
-              "설치이력관리 구분 선택",
-              options=INSTALL_SHEET_MENUS,
-              key="ledger_cat_sheet_select",
+          selected_cat_label = st.selectbox(
+              "설치 분류 선택",
+              options=LEDGER_CATEGORY_LABELS,
+              key="ledger_cat_label_select",
           )
-        cat_buildings = sheet_to_buildings.get(selected_cat_sheet, [])
+        cat_buildings = category_to_buildings.get(selected_cat_label, [])
         with sel_col2:
           if cat_buildings:
             selected_cat_building = st.selectbox(
-                f"{selected_cat_sheet} 설치 건물 선택",
+                f"{selected_cat_label} 설치 건물 선택",
                 options=cat_buildings,
-                key=f"ledger_cat_b_select_{selected_cat_sheet}",
+                key=f"ledger_cat_b_select_{selected_cat_label}",
             )
           else:
             selected_cat_building = None
             st.selectbox(
-                f"{selected_cat_sheet} 설치 건물 선택",
-                options=["해당 구분에 등록된 건물 없음"],
+                f"{selected_cat_label} 설치 건물 선택",
+                options=["해당 분류에 등록된 건물 없음"],
                 disabled=True,
-                key=f"ledger_cat_b_empty_{selected_cat_sheet}",
+                key=f"ledger_cat_b_empty_{selected_cat_label}",
             )
 
         # 다음 줄: [전체 건물명 검색창] + [검색어 부분 일치 건물 드롭다운]
@@ -2151,13 +2161,12 @@ if check_password():
                 key="ledger_search_match_empty",
             )
 
-        # 선택 소스 결정: 검색어를 입력한 경우 검색 일치 선택 우선, 아니면 설치이력 구분 드롭다운 선택 사용
         if kw_clean and selected_search_building:
           selected_b = selected_search_building
           source_desc = f"전체 건물 검색('{kw_clean}') → {selected_b}"
         elif selected_cat_building:
           selected_b = selected_cat_building
-          source_desc = f"{selected_cat_sheet} → {selected_b}"
+          source_desc = f"{selected_cat_label} → {selected_b}"
         elif selected_search_building:
           selected_b = selected_search_building
           source_desc = f"전체 건물 → {selected_b}"
