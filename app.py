@@ -1087,7 +1087,6 @@ def extract_size_tokens_from_row(row_dict: dict) -> list:
     if v:
       found.append(v)
 
-  # 비고 열에 '55인치', '32"', '셋탑' 등 사이즈 힌트가 명시된 경우 보조 추출
   for k, v in row_dict.items():
     if k.startswith("비고") or k == "프로그램":
       s = clean_cell(v)
@@ -1111,8 +1110,8 @@ def normalize_size_label(raw_label: str) -> str:
   return s
 
 
-def build_building_ledger_df() -> pd.DataFrame:
-  """설치현황 공유문서 및 로컬 데이터를 건물명 기준으로 집계해 건물별 관리대장 표를 생성합니다."""
+def build_building_ledger_data():
+  """설치현황 공유문서 및 로컬 데이터를 건물명 기준으로 집계해 설치 지점 관리 표와 시트별 건물 목록을 반환합니다."""
   conn = sqlite3.connect(DB_NAME)
   df_local_inst = pd.read_sql(
       "SELECT * FROM installation_local_additions WHERE TRIM(COALESCE(building_name, '')) != ''",
@@ -1144,6 +1143,7 @@ def build_building_ledger_df() -> pd.DataFrame:
         }
 
   building_agg = {}
+  sheet_buildings = {sname: set() for sname in INSTALL_SHEET_MENUS}
 
   def ensure_building(b_name: str):
     if b_name not in building_agg:
@@ -1164,10 +1164,12 @@ def build_building_ledger_df() -> pd.DataFrame:
     ):
       return
     entry = ensure_building(b_clean)
-    if sheet_label and sheet_label not in entry["sheets"]:
-      entry["sheets"].append(sheet_label)
+    if sheet_label:
+      if sheet_label not in entry["sheets"]:
+        entry["sheets"].append(sheet_label)
+      if sheet_label in sheet_buildings:
+        sheet_buildings[sheet_label].add(b_clean)
 
-    # 주소/지역 후보 수집
     addr_parts = []
     for col_k in ["주소", "소재지", "지역1", "지역2", "설치 위치"]:
       val_c = clean_cell(row_dict.get(col_k, ""))
@@ -1226,7 +1228,7 @@ def build_building_ledger_df() -> pd.DataFrame:
           },
       )
 
-  for b_key, s_info in saved_map.items():
+  for b_key in saved_map.keys():
     ensure_building(b_key)
 
   rows_out = []
@@ -1261,7 +1263,10 @@ def build_building_ledger_df() -> pd.DataFrame:
         "기타사항": saved.get("misc_notes", ""),
     })
 
-  return set_index_from_one(pd.DataFrame(rows_out))
+  sheet_to_buildings_sorted = {
+      sname: sorted(list(bset)) for sname, bset in sheet_buildings.items()
+  }
+  return set_index_from_one(pd.DataFrame(rows_out)), sheet_to_buildings_sorted
 
 
 def get_as_logs_for_period(start_date, end_date) -> pd.DataFrame:
@@ -1432,7 +1437,7 @@ if check_password():
           "📝 현장 AS 일지",
           "📦 자산관리",
           "🏢 설치이력관리",
-          "🏛️ 건물별 관리대장",
+          "🏛️ 설치 지점 관리",
       ],
   )
 
@@ -2059,12 +2064,12 @@ if check_password():
             st.warning("⚠️ 건물명은 필수 입력 항목입니다.")
 
   # ==============================================================================
-  # [메뉴 5] 건물별 관리대장
+  # [메뉴 5] 설치 지점 관리
   # ==============================================================================
-  elif menu == "🏛️ 건물별 관리대장":
+  elif menu == "🏛️ 설치 지점 관리":
     col_title, col_btn = st.columns([4, 1])
     with col_title:
-      st.header("🏛️ 건물별 관리대장")
+      st.header("🏛️ 설치 지점 관리")
     with col_btn:
       if st.button("🔄 공유문서 새로고침", key="refresh_building_ledger_sheet"):
         st.cache_data.clear()
@@ -2075,45 +2080,92 @@ if check_password():
         " 정보 및 특이사항·기타 메모를 등록·관리합니다."
     )
 
-    df_ledger = build_building_ledger_df()
+    df_ledger, sheet_to_buildings = build_building_ledger_data()
 
-    tab_ledger_list, tab_ledger_edit = st.tabs(
+    tab_ledger_edit, tab_ledger_list = st.tabs(
         [
-            f"📋 건물별 관리대장 목록 ({len(df_ledger)}개소)",
             "✏️ 건물 상세정보 및 메모 등록/수정",
+            f"📋 설치 지점 관리 목록 ({len(df_ledger)}개소)",
         ]
     )
 
-    with tab_ledger_list:
-      if not df_ledger.empty:
-        df_ledger_filtered = render_top_row_filter(
-            df_ledger,
-            "building_ledger",
-            allowed_cols=[
-                "건물명",
-                "주소",
-                "총 설치대수",
-                "모니터 사이즈별 설치대수",
-            ],
-        )
-        st.dataframe(
-            df_ledger_filtered,
-            use_container_width=True,
-            hide_index=False,
-            height=450,
-            column_config=build_column_config(df_ledger_filtered),
-        )
-      else:
-        st.info("집계된 건물별 관리대장 데이터가 없습니다.")
-
     with tab_ledger_edit:
       if not df_ledger.empty:
-        building_choices = df_ledger["건물명"].tolist()
-        selected_b = st.selectbox(
-            "관리대장을 입력·수정할 건물을 선택하세요:",
-            options=building_choices,
-            key="ledger_target_building",
-        )
+        all_buildings_sorted = sorted(df_ledger["건물명"].tolist())
+
+        # 첫 번째 줄: [설치이력관리 하위메뉴 드롭다운] + [선택 하위메뉴 건물 드롭다운]
+        sel_col1, sel_col2 = st.columns([1, 1.5])
+        with sel_col1:
+          selected_cat_sheet = st.selectbox(
+              "설치이력관리 구분 선택",
+              options=INSTALL_SHEET_MENUS,
+              key="ledger_cat_sheet_select",
+          )
+        cat_buildings = sheet_to_buildings.get(selected_cat_sheet, [])
+        with sel_col2:
+          if cat_buildings:
+            selected_cat_building = st.selectbox(
+                f"{selected_cat_sheet} 설치 건물 선택",
+                options=cat_buildings,
+                key=f"ledger_cat_b_select_{selected_cat_sheet}",
+            )
+          else:
+            selected_cat_building = None
+            st.selectbox(
+                f"{selected_cat_sheet} 설치 건물 선택",
+                options=["해당 구분에 등록된 건물 없음"],
+                disabled=True,
+                key=f"ledger_cat_b_empty_{selected_cat_sheet}",
+            )
+
+        # 다음 줄: [전체 건물명 검색창] + [검색어 부분 일치 건물 드롭다운]
+        search_col1, search_col2 = st.columns([1, 1.5])
+        with search_col1:
+          search_keyword = st.text_input(
+              "전체 건물명 검색",
+              placeholder="건물명 일부 입력 (예: 테라타워, 에이원)",
+              key="ledger_all_building_search",
+          )
+
+        kw_clean = clean_cell(search_keyword)
+        if kw_clean:
+          matched_buildings = [
+              b for b in all_buildings_sorted if kw_clean.lower() in b.lower()
+          ]
+        else:
+          matched_buildings = all_buildings_sorted
+
+        with search_col2:
+          if matched_buildings:
+            selected_search_building = st.selectbox(
+                f"검색 일치 건물 목록 ({len(matched_buildings)}개소)",
+                options=matched_buildings,
+                key="ledger_search_match_select",
+            )
+          else:
+            selected_search_building = None
+            st.selectbox(
+                "검색 일치 건물 목록 (0개소)",
+                options=["일치하는 건물이 없습니다"],
+                disabled=True,
+                key="ledger_search_match_empty",
+            )
+
+        # 선택 소스 결정: 검색어를 입력한 경우 검색 일치 선택 우선, 아니면 설치이력 구분 드롭다운 선택 사용
+        if kw_clean and selected_search_building:
+          selected_b = selected_search_building
+          source_desc = f"전체 건물 검색('{kw_clean}') → {selected_b}"
+        elif selected_cat_building:
+          selected_b = selected_cat_building
+          source_desc = f"{selected_cat_sheet} → {selected_b}"
+        elif selected_search_building:
+          selected_b = selected_search_building
+          source_desc = f"전체 건물 → {selected_b}"
+        else:
+          selected_b = all_buildings_sorted[0]
+          source_desc = f"전체 건물 → {selected_b}"
+
+        st.caption(f"현재 선택된 지점: **{source_desc}**")
 
         cur_row = df_ledger[df_ledger["건물명"] == selected_b].iloc[0]
 
@@ -2129,7 +2181,7 @@ if check_password():
           st.markdown("**기준 건물명**")
           st.write(selected_b)
 
-        with st.form("building_ledger_form"):
+        with st.form(f"building_ledger_form_{selected_b}"):
           f_addr = st.text_input(
               "주소",
               value=clean_cell(cur_row.get("주소", "")),
@@ -2215,3 +2267,25 @@ if check_password():
             st.rerun()
       else:
         st.info("등록·수정할 건물이 아직 없습니다.")
+
+    with tab_ledger_list:
+      if not df_ledger.empty:
+        df_ledger_filtered = render_top_row_filter(
+            df_ledger,
+            "building_ledger",
+            allowed_cols=[
+                "건물명",
+                "주소",
+                "총 설치대수",
+                "모니터 사이즈별 설치대수",
+            ],
+        )
+        st.dataframe(
+            df_ledger_filtered,
+            use_container_width=True,
+            hide_index=False,
+            height=450,
+            column_config=build_column_config(df_ledger_filtered),
+        )
+      else:
+        st.info("집계된 설치 지점 관리 데이터가 없습니다.")
