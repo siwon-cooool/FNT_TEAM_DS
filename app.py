@@ -68,6 +68,112 @@ def set_ui_mode(target_mode: str):
   st.query_params["view"] = mode
 
 
+def render_mobile_layout_styles():
+  """모바일 접속 환경(?view=mobile)에 한해서만 제목, 헤더, 여백, 탭 크기 등을 가독성 위주로 최적화합니다."""
+  st.markdown(
+      """
+      <style>
+      .block-container {
+          padding-top: 2.2rem !important;
+          padding-left: 0.85rem !important;
+          padding-right: 0.85rem !important;
+          padding-bottom: 2rem !important;
+      }
+      h1 {
+          font-size: 1.32rem !important;
+          line-height: 1.3 !important;
+          margin-bottom: 0.35rem !important;
+          word-break: keep-all !important;
+      }
+      h2 {
+          font-size: 1.08rem !important;
+          line-height: 1.3 !important;
+          margin-top: 0.2rem !important;
+          margin-bottom: 0.5rem !important;
+      }
+      h3 {
+          font-size: 0.98rem !important;
+          line-height: 1.3 !important;
+      }
+      [data-testid="stCaptionContainer"] p {
+          font-size: 0.78rem !important;
+          line-height: 1.35 !important;
+      }
+      [data-testid="stTabs"] [data-baseweb="tab"] {
+          padding: 6px 10px !important;
+          font-size: 0.84rem !important;
+      }
+      hr {
+          margin-top: 0.65rem !important;
+          margin-bottom: 0.75rem !important;
+      }
+      .m-kpi-grid {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 8px;
+          margin-top: 4px;
+          margin-bottom: 6px;
+      }
+      .m-kpi-card {
+          background: #f8fafc;
+          border: 1px solid #e2e8f0;
+          border-radius: 10px;
+          padding: 9px 11px;
+          min-width: 0;
+      }
+      .m-kpi-label {
+          font-size: 0.71rem;
+          color: #475569;
+          line-height: 1.25;
+          margin-bottom: 4px;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+      }
+      .m-kpi-value {
+          font-size: 1.12rem;
+          font-weight: 700;
+          color: #0f172a;
+          line-height: 1.2;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+      }
+      </style>
+      """,
+      unsafe_allow_html=True,
+  )
+
+
+def render_mobile_kpi_grid(
+    total_sites: int, total_mat_count: int, recent_as_count: int
+):
+  """모바일 환경 전용 2x2 핵심 지표 카드를 출력합니다."""
+  st.markdown(
+      f"""
+      <div class="m-kpi-grid">
+          <div class="m-kpi-card">
+              <div class="m-kpi-label">설치 현장 (주요 4개)</div>
+              <div class="m-kpi-value">{total_sites} 개소</div>
+          </div>
+          <div class="m-kpi-card">
+              <div class="m-kpi-label">자재상태 누적</div>
+              <div class="m-kpi-value">{total_mat_count} 건</div>
+          </div>
+          <div class="m-kpi-card">
+              <div class="m-kpi-label">최근 30일 AS</div>
+              <div class="m-kpi-value">{recent_as_count} 건</div>
+          </div>
+          <div class="m-kpi-card">
+              <div class="m-kpi-label">공유문서 연동</div>
+              <div class="m-kpi-value">동기화 🟢</div>
+          </div>
+      </div>
+      """,
+      unsafe_allow_html=True,
+  )
+
+
 def get_logo_file_path():
   """app.py와 같은 폴더(또는 하위 폴더)에 있는 원본 로고 파일을 찾습니다."""
   base_dir = Path(__file__).resolve().parent
@@ -356,31 +462,36 @@ def render_30day_as_mobile_list(
           display: flex;
           justify-content: space-between;
           align-items: center;
-          margin-top: 8px;
-          margin-bottom: 3px;
+          margin-top: 6px;
+          margin-bottom: 2px;
           padding: 0 2px;
       }
       .m-as-date {
-          font-size: 13.5px;
+          font-size: 0.82rem;
           font-weight: 700;
       }
       .m-as-badge {
-          font-size: 11px;
+          font-size: 0.68rem;
           font-weight: 700;
-          padding: 2px 9px;
+          padding: 1px 8px;
           border-radius: 999px;
       }
       [data-testid="stButton"] > button {
-          min-height: 46px !important;
+          min-height: 40px !important;
           height: auto !important;
-          padding: 9px 12px !important;
-          border-radius: 10px !important;
+          padding: 7px 11px !important;
+          border-radius: 9px !important;
           text-align: left !important;
           justify-content: flex-start !important;
-          margin-bottom: 6px !important;
+          margin-bottom: 4px !important;
           background-color: #ffffff !important;
           border: 1px solid #cbd5e1 !important;
           color: #1e293b !important;
+      }
+      [data-testid="stButton"] > button p {
+          font-size: 0.82rem !important;
+          line-height: 1.3 !important;
+          margin: 0 !important;
       }
       [data-testid="stButton"] > button[kind="secondary"] {
           border: 1.5px solid #dc2626 !important;
@@ -393,7 +504,7 @@ def render_30day_as_mobile_list(
   )
 
   weekday_names = ["일", "월", "화", "수", "목", "금", "토"]
-  m_ctrl1, m_ctrl2 = st.columns([1.2, 1.8])
+  m_ctrl1, m_ctrl2 = st.columns([1.15, 1.35])
   with m_ctrl1:
     mobile_only_issues = st.checkbox(
         "AS 발생일만 보기",
@@ -1585,6 +1696,8 @@ def render_top_row_filter(
 
 
 current_ui_mode = sync_and_get_ui_mode()
+if current_ui_mode == "mobile":
+  render_mobile_layout_styles()
 
 if check_password():
   st.title("F&T홀딩스 DS개발팀 그룹웨어")
@@ -1646,20 +1759,25 @@ if check_password():
     )
     total_mat_count = len(df_mat_sheet) + len(df_mat_local)
 
-    col1, col2, col3, col4 = st.columns(4)
-    with col1:
-      st.metric(
-          label="주요 설치 현장 (오피스/구축/조달/ARI)",
-          value=f"{total_sites} 개소",
+    if current_ui_mode == "mobile":
+      render_mobile_kpi_grid(
+          total_sites, total_mat_count, len(df_recent_as)
       )
-    with col2:
-      st.metric(label="자재상태 누적 건수", value=f"{total_mat_count} 건")
-    with col3:
-      st.metric(
-          label="최근 30일 AS 처리 건수", value=f"{len(df_recent_as)} 건"
-      )
-    with col4:
-      st.metric(label="공유문서 연동 상태", value="실시간 동기화 🟢")
+    else:
+      col1, col2, col3, col4 = st.columns(4)
+      with col1:
+        st.metric(
+            label="주요 설치 현장 (오피스/구축/조달/ARI)",
+            value=f"{total_sites} 개소",
+        )
+      with col2:
+        st.metric(label="자재상태 누적 건수", value=f"{total_mat_count} 건")
+      with col3:
+        st.metric(
+            label="최근 30일 AS 처리 건수", value=f"{len(df_recent_as)} 건"
+        )
+      with col4:
+        st.metric(label="공유문서 연동 상태", value="실시간 동기화 🟢")
 
     st.divider()
 
