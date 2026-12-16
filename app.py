@@ -324,7 +324,11 @@ def escape_markdown_line(text: str) -> str:
 
 
 def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
-  """최근 30일(end_date - 29일 ~ end_date)의 AS 일지를 일~토 달력 그리드로 출력하고 카드 자체를 클릭하면 팝업을 띄웁니다."""
+  """최근 30일(end_date - 29일 ~ end_date)의 AS 일지를
+  - 모바일(<= 768px): 세로 카드 리스트(클릭 시 @st.dialog 상세 팝업)
+  - 데스크톱(> 768px): 일~토 달력 그리드(클릭 시 @st.dialog 상세 팝업)
+  로 출력합니다.
+  """
   start_date = end_date - timedelta(days=29)
   all_days = [start_date + timedelta(days=i) for i in range(30)]
 
@@ -338,12 +342,86 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           by_day[d_key].append(row.to_dict())
 
   weekday_names = ["일", "월", "화", "수", "목", "금", "토"]
+  today_date = datetime.today().date()
+
   st.caption(
       f"조회 기간: {start_date.strftime('%Y-%m-%d')} ~"
       f" {end_date.strftime('%Y-%m-%d')} (총 30일 · 카드를 클릭하면 상세"
       " 팝업이 열립니다)"
   )
 
+  # --- A. 모바일 세로 카드 리스트 섹션 ---
+  st.markdown('<div class="mobile-as-list-section">', unsafe_allow_html=True)
+  m_ctrl1, m_ctrl2 = st.columns([1.2, 1.8])
+  with m_ctrl1:
+    mobile_only_issues = st.checkbox(
+        "AS 발생일만 보기",
+        value=False,
+        key="mobile_as_only_issues",
+    )
+  with m_ctrl2:
+    mobile_latest_first = st.checkbox(
+        "최신 날짜부터 보기",
+        value=True,
+        key="mobile_as_latest_first",
+    )
+
+  mobile_days = sorted(all_days, reverse=mobile_latest_first)
+  shown_mobile_days = 0
+
+  for d_item in mobile_days:
+    items = by_day[d_item]
+    cnt = len(items)
+    if mobile_only_issues and cnt == 0:
+      continue
+
+    shown_mobile_days += 1
+    w_idx = (d_item.weekday() + 1) % 7
+    w_label = weekday_names[w_idx]
+    w_color = "#dc2626" if w_idx == 0 else ("#1d4ed8" if w_idx == 6 else "#334155")
+    today_badge = " · 오늘" if d_item == today_date else ""
+
+    if cnt > 0:
+      sites_unique = []
+      for r in items:
+        b_name = clean_cell(r.get("건물명", "")) or "건물미상"
+        if b_name not in sites_unique:
+          sites_unique.append(b_name)
+      preview_sites = ", ".join(sites_unique[:2])
+      if len(sites_unique) > 2:
+        preview_sites += f" 외 {len(sites_unique) - 2}곳"
+      summary_line = f"{preview_sites} (총 {cnt}건)"
+      btn_type = "secondary"
+      badge_style = "background:#fee2e2;color:#b91c1c;"
+    else:
+      summary_line = "등록된 AS 내역 없음"
+      btn_type = "tertiary"
+      badge_style = "background:#f1f5f9;color:#64748b;"
+
+    st.markdown(
+        f"""
+        <div class="m-as-card-meta">
+            <span class="m-as-date" style="color:{w_color};">{d_item.strftime('%m/%d')} ({w_label}){today_badge}</span>
+            <span class="m-as-badge" style="{badge_style}">{cnt}건</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    btn_label = escape_markdown_line(f"{summary_line} — 상세 보기")
+    if st.button(
+        btn_label,
+        key=f"m_as_card_{d_item.strftime('%Y%m%d')}",
+        type=btn_type,
+        use_container_width=True,
+    ):
+      show_day_as_detail_dialog(d_item, items)
+
+  if shown_mobile_days == 0:
+    st.info("선택한 조건에 해당하는 AS 발생일이 없습니다.")
+  st.markdown("</div>", unsafe_allow_html=True)
+
+  # --- B. 데스크톱 일~토 7열 달력 그리드 섹션 ---
+  st.markdown('<div class="desktop-as-cal-section">', unsafe_allow_html=True)
   st.markdown(
       """
       <style>
@@ -351,6 +429,28 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           --as-card-font-size: 11px;
           --as-card-height: 118px;
       }
+
+      /* 모바일 카드 리스트 스타일 */
+      .m-as-card-meta {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          margin-top: 8px;
+          margin-bottom: 3px;
+          padding: 0 2px;
+      }
+      .m-as-date {
+          font-size: 13px;
+          font-weight: 700;
+      }
+      .m-as-badge {
+          font-size: 11px;
+          font-weight: 700;
+          padding: 2px 8px;
+          border-radius: 999px;
+      }
+
+      /* 데스크톱 달력 스타일 */
       .as-cal-header-wrap {
           margin-bottom: 14px;
       }
@@ -369,7 +469,7 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           border-radius: 8px;
           margin-bottom: 10px;
       }
-      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button {
+      .desktop-as-cal-section [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button {
           height: var(--as-card-height) !important;
           min-height: var(--as-card-height) !important;
           max-height: var(--as-card-height) !important;
@@ -388,14 +488,14 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           margin-bottom: 10px !important;
           overflow: hidden !important;
       }
-      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div,
-      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div > div {
+      .desktop-as-cal-section [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div,
+      .desktop-as-cal-section [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div > div {
           width: 100% !important;
           text-align: left !important;
           margin: 0 !important;
           overflow: hidden !important;
       }
-      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button p {
+      .desktop-as-cal-section [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button p {
           display: block !important;
           width: 100% !important;
           max-width: 100% !important;
@@ -408,23 +508,60 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           font-size: var(--as-card-font-size) !important;
           line-height: 1.4 !important;
       }
-      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button p:last-child {
+      .desktop-as-cal-section [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button p:last-child {
           margin-bottom: 0 !important;
       }
-      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button:hover {
+      .desktop-as-cal-section [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button:hover {
           background-color: #f8fafc !important;
           border-color: #cbd5e1 !important;
       }
-      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button[kind="secondary"] {
+      .desktop-as-cal-section [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button[kind="secondary"] {
           background-color: #ffffff !important;
           border: 2px solid #dc2626 !important;
           color: #1d4ed8 !important;
           font-weight: 600 !important;
       }
-      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button[kind="secondary"]:hover {
+      .desktop-as-cal-section [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button[kind="secondary"]:hover {
           background-color: #f8fafc !important;
           border: 2px solid #dc2626 !important;
           color: #1d4ed8 !important;
+      }
+
+      /* 모바일 세로 카드 버튼 스타일 */
+      .mobile-as-list-section [data-testid="stButton"] > button {
+          min-height: 46px !important;
+          height: auto !important;
+          padding: 9px 12px !important;
+          border-radius: 10px !important;
+          text-align: left !important;
+          justify-content: flex-start !important;
+          margin-bottom: 6px !important;
+          background-color: #ffffff !important;
+          border: 1px solid #cbd5e1 !important;
+          color: #1e293b !important;
+      }
+      .mobile-as-list-section [data-testid="stButton"] > button[kind="secondary"] {
+          border: 1.5px solid #dc2626 !important;
+          color: #0f172a !important;
+          font-weight: 600 !important;
+      }
+
+      /* 뷰포트 기준 표시 전환 (<= 768px 모바일 카드 리스트 / > 768px 데스크톱 7열 달력) */
+      @media (max-width: 768px) {
+          .desktop-as-cal-section {
+              display: none !important;
+          }
+          .mobile-as-list-section {
+              display: block !important;
+          }
+      }
+      @media (min-width: 769px) {
+          .mobile-as-list-section {
+              display: none !important;
+          }
+          .desktop-as-cal-section {
+              display: block !important;
+          }
       }
       </style>
       """,
@@ -498,8 +635,6 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
   while len(grid_cells) % 7 != 0:
     grid_cells.append(None)
 
-  today_date = datetime.today().date()
-
   for week_start in range(0, len(grid_cells), 7):
     week_days = grid_cells[week_start : week_start + 7]
     cols = st.columns(7)
@@ -546,6 +681,8 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
               use_container_width=True,
           ):
             show_day_as_detail_dialog(d_item, items)
+
+  st.markdown("</div>", unsafe_allow_html=True)
 
 
 def is_general_row_number_series(series: pd.Series) -> bool:
