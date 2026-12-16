@@ -46,6 +46,28 @@ LEDGER_LABEL_TO_SHEET = dict(LEDGER_CATEGORY_OPTIONS)
 LEDGER_CATEGORY_LABELS = [label for label, _ in LEDGER_CATEGORY_OPTIONS]
 
 
+def sync_and_get_ui_mode() -> str:
+  """URL 쿼리 파라미터(?view=mobile | ?view=desktop) 및 세션 상태를 동기화하여 현재 UI 모드를 반환합니다."""
+  raw_param = st.query_params.get("view", "")
+  if isinstance(raw_param, list):
+    raw_param = raw_param[0] if raw_param else ""
+  param_mode = str(raw_param).strip().lower()
+
+  if param_mode in ("mobile", "desktop"):
+    st.session_state["ui_view_mode"] = param_mode
+  elif "ui_view_mode" not in st.session_state:
+    st.session_state["ui_view_mode"] = "desktop"
+
+  return st.session_state["ui_view_mode"]
+
+
+def set_ui_mode(target_mode: str):
+  """UI 모드(desktop / mobile)를 변경하고 URL 쿼리 파라미터에도 반영합니다."""
+  mode = "mobile" if target_mode == "mobile" else "desktop"
+  st.session_state["ui_view_mode"] = mode
+  st.query_params["view"] = mode
+
+
 def get_logo_file_path():
   """app.py와 같은 폴더(또는 하위 폴더)에 있는 원본 로고 파일을 찾습니다."""
   base_dir = Path(__file__).resolve().parent
@@ -323,35 +345,54 @@ def escape_markdown_line(text: str) -> str:
   return re.sub(r"([\\`*_{}\[\]()#+\-.!~|])", r"\\\1", text)
 
 
-def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
-  """최근 30일(end_date - 29일 ~ end_date)의 AS 일지를
-  - 모바일(<= 768px): 세로 카드 리스트(클릭 시 @st.dialog 상세 팝업)
-  - 데스크톱(> 768px): 일~토 달력 그리드(클릭 시 @st.dialog 상세 팝업)
-  로 출력합니다.
-  """
-  start_date = end_date - timedelta(days=29)
-  all_days = [start_date + timedelta(days=i) for i in range(30)]
-
-  by_day = {d: [] for d in all_days}
-  if df_as is not None and not df_as.empty and "작업일" in df_as.columns:
-    for _, row in df_as.iterrows():
-      dt = parse_korean_or_any_date(row.get("작업일", ""))
-      if pd.notna(dt):
-        d_key = dt.date()
-        if d_key in by_day:
-          by_day[d_key].append(row.to_dict())
-
-  weekday_names = ["일", "월", "화", "수", "목", "금", "토"]
-  today_date = datetime.today().date()
-
-  st.caption(
-      f"조회 기간: {start_date.strftime('%Y-%m-%d')} ~"
-      f" {end_date.strftime('%Y-%m-%d')} (총 30일 · 카드를 클릭하면 상세"
-      " 팝업이 열립니다)"
+def render_30day_as_mobile_list(
+    by_day: dict, all_days: list, today_date
+) -> None:
+  """모바일 전용(?view=mobile): 최근 30일 AS 일지를 세로 카드 리스트로 출력하고 클릭 시 @st.dialog 팝업을 띄웁니다."""
+  st.markdown(
+      """
+      <style>
+      .m-as-card-meta {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          margin-top: 8px;
+          margin-bottom: 3px;
+          padding: 0 2px;
+      }
+      .m-as-date {
+          font-size: 13.5px;
+          font-weight: 700;
+      }
+      .m-as-badge {
+          font-size: 11px;
+          font-weight: 700;
+          padding: 2px 9px;
+          border-radius: 999px;
+      }
+      [data-testid="stButton"] > button {
+          min-height: 46px !important;
+          height: auto !important;
+          padding: 9px 12px !important;
+          border-radius: 10px !important;
+          text-align: left !important;
+          justify-content: flex-start !important;
+          margin-bottom: 6px !important;
+          background-color: #ffffff !important;
+          border: 1px solid #cbd5e1 !important;
+          color: #1e293b !important;
+      }
+      [data-testid="stButton"] > button[kind="secondary"] {
+          border: 1.5px solid #dc2626 !important;
+          color: #0f172a !important;
+          font-weight: 600 !important;
+      }
+      </style>
+      """,
+      unsafe_allow_html=True,
   )
 
-  # --- A. 모바일 세로 카드 리스트 섹션 ---
-  st.markdown('<div class="mobile-as-list-section">', unsafe_allow_html=True)
+  weekday_names = ["일", "월", "화", "수", "목", "금", "토"]
   m_ctrl1, m_ctrl2 = st.columns([1.2, 1.8])
   with m_ctrl1:
     mobile_only_issues = st.checkbox(
@@ -378,7 +419,9 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
     shown_mobile_days += 1
     w_idx = (d_item.weekday() + 1) % 7
     w_label = weekday_names[w_idx]
-    w_color = "#dc2626" if w_idx == 0 else ("#1d4ed8" if w_idx == 6 else "#334155")
+    w_color = (
+        "#dc2626" if w_idx == 0 else ("#1d4ed8" if w_idx == 6 else "#334155")
+    )
     today_badge = " · 오늘" if d_item == today_date else ""
 
     if cnt > 0:
@@ -418,10 +461,14 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
 
   if shown_mobile_days == 0:
     st.info("선택한 조건에 해당하는 AS 발생일이 없습니다.")
-  st.markdown("</div>", unsafe_allow_html=True)
 
-  # --- B. 데스크톱 일~토 7열 달력 그리드 섹션 ---
-  st.markdown('<div class="desktop-as-cal-section">', unsafe_allow_html=True)
+
+def render_30day_as_desktop_grid(
+    by_day: dict, all_days: list, start_date, today_date
+) -> None:
+  """데스크톱 전용(?view=desktop): 최근 30일 AS 일지를 일~토 7열 달력 그리드로 출력합니다."""
+  weekday_names = ["일", "월", "화", "수", "목", "금", "토"]
+
   st.markdown(
       """
       <style>
@@ -429,28 +476,6 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           --as-card-font-size: 11px;
           --as-card-height: 118px;
       }
-
-      /* 모바일 카드 리스트 스타일 */
-      .m-as-card-meta {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          margin-top: 8px;
-          margin-bottom: 3px;
-          padding: 0 2px;
-      }
-      .m-as-date {
-          font-size: 13px;
-          font-weight: 700;
-      }
-      .m-as-badge {
-          font-size: 11px;
-          font-weight: 700;
-          padding: 2px 8px;
-          border-radius: 999px;
-      }
-
-      /* 데스크톱 달력 스타일 */
       .as-cal-header-wrap {
           margin-bottom: 14px;
       }
@@ -469,7 +494,7 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           border-radius: 8px;
           margin-bottom: 10px;
       }
-      .desktop-as-cal-section [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button {
+      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button {
           height: var(--as-card-height) !important;
           min-height: var(--as-card-height) !important;
           max-height: var(--as-card-height) !important;
@@ -488,14 +513,14 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           margin-bottom: 10px !important;
           overflow: hidden !important;
       }
-      .desktop-as-cal-section [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div,
-      .desktop-as-cal-section [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div > div {
+      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div,
+      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button > div > div {
           width: 100% !important;
           text-align: left !important;
           margin: 0 !important;
           overflow: hidden !important;
       }
-      .desktop-as-cal-section [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button p {
+      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button p {
           display: block !important;
           width: 100% !important;
           max-width: 100% !important;
@@ -508,60 +533,23 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           font-size: var(--as-card-font-size) !important;
           line-height: 1.4 !important;
       }
-      .desktop-as-cal-section [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button p:last-child {
+      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button p:last-child {
           margin-bottom: 0 !important;
       }
-      .desktop-as-cal-section [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button:hover {
+      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button:hover {
           background-color: #f8fafc !important;
           border-color: #cbd5e1 !important;
       }
-      .desktop-as-cal-section [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button[kind="secondary"] {
+      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button[kind="secondary"] {
           background-color: #ffffff !important;
           border: 2px solid #dc2626 !important;
           color: #1d4ed8 !important;
           font-weight: 600 !important;
       }
-      .desktop-as-cal-section [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button[kind="secondary"]:hover {
+      [data-testid="stHorizontalBlock"] [data-testid="stButton"] > button[kind="secondary"]:hover {
           background-color: #f8fafc !important;
           border: 2px solid #dc2626 !important;
           color: #1d4ed8 !important;
-      }
-
-      /* 모바일 세로 카드 버튼 스타일 */
-      .mobile-as-list-section [data-testid="stButton"] > button {
-          min-height: 46px !important;
-          height: auto !important;
-          padding: 9px 12px !important;
-          border-radius: 10px !important;
-          text-align: left !important;
-          justify-content: flex-start !important;
-          margin-bottom: 6px !important;
-          background-color: #ffffff !important;
-          border: 1px solid #cbd5e1 !important;
-          color: #1e293b !important;
-      }
-      .mobile-as-list-section [data-testid="stButton"] > button[kind="secondary"] {
-          border: 1.5px solid #dc2626 !important;
-          color: #0f172a !important;
-          font-weight: 600 !important;
-      }
-
-      /* 뷰포트 기준 표시 전환 (<= 768px 모바일 카드 리스트 / > 768px 데스크톱 7열 달력) */
-      @media (max-width: 768px) {
-          .desktop-as-cal-section {
-              display: none !important;
-          }
-          .mobile-as-list-section {
-              display: block !important;
-          }
-      }
-      @media (min-width: 769px) {
-          .mobile-as-list-section {
-              display: none !important;
-          }
-          .desktop-as-cal-section {
-              display: block !important;
-          }
       }
       </style>
       """,
@@ -682,7 +670,32 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date):
           ):
             show_day_as_detail_dialog(d_item, items)
 
-  st.markdown("</div>", unsafe_allow_html=True)
+
+def render_30day_as_calendar(df_as: pd.DataFrame, end_date, ui_mode: str):
+  """현재 UI 모드(desktop / mobile)에 따라 완전히 분리된 최근 30일 AS 일지 화면을 렌더링합니다."""
+  start_date = end_date - timedelta(days=29)
+  all_days = [start_date + timedelta(days=i) for i in range(30)]
+
+  by_day = {d: [] for d in all_days}
+  if df_as is not None and not df_as.empty and "작업일" in df_as.columns:
+    for _, row in df_as.iterrows():
+      dt = parse_korean_or_any_date(row.get("작업일", ""))
+      if pd.notna(dt):
+        d_key = dt.date()
+        if d_key in by_day:
+          by_day[d_key].append(row.to_dict())
+
+  today_date = datetime.today().date()
+  mode_badge_txt = "모바일 UI (?view=mobile)" if ui_mode == "mobile" else "데스크톱 UI (?view=desktop)"
+  st.caption(
+      f"조회 기간: {start_date.strftime('%Y-%m-%d')} ~"
+      f" {end_date.strftime('%Y-%m-%d')} (총 30일 · 현재 {mode_badge_txt})"
+  )
+
+  if ui_mode == "mobile":
+    render_30day_as_mobile_list(by_day, all_days, today_date)
+  else:
+    render_30day_as_desktop_grid(by_day, all_days, start_date, today_date)
 
 
 def is_general_row_number_series(series: pd.Series) -> bool:
@@ -1571,10 +1584,12 @@ def render_top_row_filter(
   return filtered
 
 
+current_ui_mode = sync_and_get_ui_mode()
+
 if check_password():
   st.title("F&T홀딩스 DS개발팀 그룹웨어")
 
-  # --- 5. 사이드바 상단 로고 및 메인 메뉴 ---
+  # --- 5. 사이드바 상단 로고, UI 환경 전환 및 메인 메뉴 ---
   render_sidebar_logo()
   st.sidebar.markdown("### 📌 메인 메뉴")
   menu = st.sidebar.radio(
@@ -1588,11 +1603,52 @@ if check_password():
       ],
   )
 
+  st.sidebar.markdown("---")
+  st.sidebar.markdown("### 🖥️/📱 화면 환경 분리")
+  if current_ui_mode == "desktop":
+    st.sidebar.caption("현재: **데스크톱 UI** (`?view=desktop`)")
+    if st.sidebar.button(
+        "📱 모바일 UI로 전환",
+        key="sidebar_switch_to_mobile",
+        use_container_width=True,
+    ):
+      set_ui_mode("mobile")
+      st.rerun()
+  else:
+    st.sidebar.caption("현재: **모바일 UI** (`?view=mobile`)")
+    if st.sidebar.button(
+        "🖥️ 데스크톱 UI로 전환",
+        key="sidebar_switch_to_desktop",
+        use_container_width=True,
+    ):
+      set_ui_mode("desktop")
+      st.rerun()
+
   # ==============================================================================
   # [메뉴 1] 통합 현황 대시보드
   # ==============================================================================
   if menu == "📊 통합 현황 대시보드":
-    st.header("DS개발팀 업무 현황")
+    dash_h1, dash_h2 = st.columns([3.5, 1.5])
+    with dash_h1:
+      st.header("DS개발팀 업무 현황")
+    with dash_h2:
+      st.markdown("<div style='padding-top: 12px;'></div>", unsafe_allow_html=True)
+      if current_ui_mode == "desktop":
+        if st.button(
+            "📱 모바일 UI 보기",
+            key="dash_switch_to_mobile",
+            use_container_width=True,
+        ):
+          set_ui_mode("mobile")
+          st.rerun()
+      else:
+        if st.button(
+            "🖥️ 데스크톱 UI 보기",
+            key="dash_switch_to_desktop",
+            use_container_width=True,
+        ):
+          set_ui_mode("desktop")
+          st.rerun()
 
     today = datetime.today().date()
     default_start = today - timedelta(days=29)
@@ -1632,7 +1688,7 @@ if check_password():
 
     tab_a, tab_b = st.tabs(["📅 최근 30일 AS 일지", "📦 최근 자재상태 변동"])
     with tab_a:
-      render_30day_as_calendar(df_recent_as, today)
+      render_30day_as_calendar(df_recent_as, today, current_ui_mode)
 
     with tab_b:
       if not df_mat_sheet.empty:
