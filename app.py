@@ -1589,7 +1589,7 @@ current_ui_mode = sync_and_get_ui_mode()
 if check_password():
   st.title("F&T홀딩스 DS개발팀 그룹웨어")
 
-  # --- 5. 사이드바 상단 로고 및 메인 메뉴 ---
+  # --- 5. 사이드바 상단 로고, 메인 메뉴 및 UI 전환 버튼 ---
   render_sidebar_logo()
   st.sidebar.markdown("### 📌 메인 메뉴")
   menu = st.sidebar.radio(
@@ -1603,31 +1603,29 @@ if check_password():
       ],
   )
 
+  st.sidebar.markdown("---")
+  if current_ui_mode == "desktop":
+    if st.sidebar.button(
+        "📱 모바일 UI로 전환",
+        key="sidebar_switch_to_mobile",
+        use_container_width=True,
+    ):
+      set_ui_mode("mobile")
+      st.rerun()
+  else:
+    if st.sidebar.button(
+        "🖥️ 데스크톱 UI로 전환",
+        key="sidebar_switch_to_desktop",
+        use_container_width=True,
+    ):
+      set_ui_mode("desktop")
+      st.rerun()
+
   # ==============================================================================
   # [메뉴 1] 통합 현황 대시보드
   # ==============================================================================
   if menu == "📊 통합 현황 대시보드":
-    dash_h1, dash_h2 = st.columns([3.5, 1.5])
-    with dash_h1:
-      st.header("DS개발팀 업무 현황")
-    with dash_h2:
-      st.markdown("<div style='padding-top: 12px;'></div>", unsafe_allow_html=True)
-      if current_ui_mode == "desktop":
-        if st.button(
-            "📱 모바일 UI 보기",
-            key="dash_switch_to_mobile",
-            use_container_width=True,
-        ):
-          set_ui_mode("mobile")
-          st.rerun()
-      else:
-        if st.button(
-            "🖥️ 데스크톱 UI 보기",
-            key="dash_switch_to_desktop",
-            use_container_width=True,
-        ):
-          set_ui_mode("desktop")
-          st.rerun()
+    st.header("DS개발팀 업무 현황")
 
     today = datetime.today().date()
     default_start = today - timedelta(days=29)
