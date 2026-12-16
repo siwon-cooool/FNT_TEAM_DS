@@ -686,10 +686,10 @@ def render_30day_as_calendar(df_as: pd.DataFrame, end_date, ui_mode: str):
           by_day[d_key].append(row.to_dict())
 
   today_date = datetime.today().date()
-  mode_badge_txt = "모바일 UI (?view=mobile)" if ui_mode == "mobile" else "데스크톱 UI (?view=desktop)"
   st.caption(
       f"조회 기간: {start_date.strftime('%Y-%m-%d')} ~"
-      f" {end_date.strftime('%Y-%m-%d')} (총 30일 · 현재 {mode_badge_txt})"
+      f" {end_date.strftime('%Y-%m-%d')} (총 30일 · 카드를 클릭하면 상세"
+      " 팝업이 열립니다)"
   )
 
   if ui_mode == "mobile":
@@ -1589,7 +1589,7 @@ current_ui_mode = sync_and_get_ui_mode()
 if check_password():
   st.title("F&T홀딩스 DS개발팀 그룹웨어")
 
-  # --- 5. 사이드바 상단 로고, UI 환경 전환 및 메인 메뉴 ---
+  # --- 5. 사이드바 상단 로고 및 메인 메뉴 ---
   render_sidebar_logo()
   st.sidebar.markdown("### 📌 메인 메뉴")
   menu = st.sidebar.radio(
@@ -1602,27 +1602,6 @@ if check_password():
           "🏛️ 설치지점관리",
       ],
   )
-
-  st.sidebar.markdown("---")
-  st.sidebar.markdown("### 🖥️/📱 화면 환경 분리")
-  if current_ui_mode == "desktop":
-    st.sidebar.caption("현재: **데스크톱 UI** (`?view=desktop`)")
-    if st.sidebar.button(
-        "📱 모바일 UI로 전환",
-        key="sidebar_switch_to_mobile",
-        use_container_width=True,
-    ):
-      set_ui_mode("mobile")
-      st.rerun()
-  else:
-    st.sidebar.caption("현재: **모바일 UI** (`?view=mobile`)")
-    if st.sidebar.button(
-        "🖥️ 데스크톱 UI로 전환",
-        key="sidebar_switch_to_desktop",
-        use_container_width=True,
-    ):
-      set_ui_mode("desktop")
-      st.rerun()
 
   # ==============================================================================
   # [메뉴 1] 통합 현황 대시보드
